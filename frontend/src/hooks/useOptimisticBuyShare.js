@@ -71,29 +71,37 @@ export function useOptimisticBuyShare({ vaultId, userAddress, onExecuteTx } = {}
   /**
    * Execute mutation with full optimistic lifecycle
    */
-  const buySharesOptimistically = useCallback(async (mutationPayload) => {
-    setIsMutating(true);
-    setError(null);
-
-    const context = onMutate(mutationPayload);
-
-    try {
-      let result;
-      if (onExecuteTx) {
-        result = await onExecuteTx(mutationPayload);
-      } else {
-        result = { success: true, txHash: '0x' + Math.random().toString(16).substring(2) };
+  const buySharesOptimistically = useCallback(
+    async (mutationPayload) => {
+      // A purchase must never be reported as successful without an executor.
+      // Validate before touching the cache so no optimistic state is applied.
+      if (typeof onExecuteTx !== 'function') {
+        const missingExecutor = new Error(
+          'useOptimisticBuyShare requires an onExecuteTx function to submit a purchase.',
+        );
+        setError(missingExecutor);
+        throw missingExecutor;
       }
 
-      onSuccessCallback(result, mutationPayload, context);
-      setIsMutating(false);
-      return result;
-    } catch (err) {
-      onErrorCallback(err, mutationPayload, context);
-      setIsMutating(false);
-      throw err;
-    }
-  }, [onMutate, onErrorCallback, onSuccessCallback, onExecuteTx]);
+      setIsMutating(true);
+      setError(null);
+
+      const context = onMutate(mutationPayload);
+
+      try {
+        const result = await onExecuteTx(mutationPayload);
+
+        onSuccessCallback(result, mutationPayload, context);
+        setIsMutating(false);
+        return result;
+      } catch (err) {
+        onErrorCallback(err, mutationPayload, context);
+        setIsMutating(false);
+        throw err;
+      }
+    },
+    [onMutate, onErrorCallback, onSuccessCallback, onExecuteTx],
+  );
 
   return {
     buySharesOptimistically,

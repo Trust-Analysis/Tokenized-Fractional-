@@ -64,4 +64,60 @@ describe('Issue #420: Optimistic UI state reconcilers for on-chain mutations', (
     const currentCache = getQueryData(cacheKey);
     expect(currentCache).toBeNull();
   });
+
+  it('rejects without an executor and never fabricates a transaction hash (#1201)', async () => {
+    const { result } = renderHook(() => useOptimisticBuyShare({ vaultId, userAddress }));
+
+    let caught;
+    await act(async () => {
+      try {
+        await result.current.buySharesOptimistically({ amount: 5 });
+      } catch (err) {
+        caught = err;
+      }
+    });
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.message).toMatch(/onExecuteTx/);
+    expect(result.current.error).toBe(caught);
+    expect(result.current.isMutating).toBe(false);
+    // Cache is untouched: no optimistic shares were applied
+    const cache = getQueryData(cacheKey);
+    expect(cache.shares).toBe(10);
+    expect(cache.availableShares).toBe(90);
+    expect(cache.isOptimistic).toBeUndefined();
+  });
+
+  it('rejects when onExecuteTx is not callable (#1201)', async () => {
+    const { result } = renderHook(() =>
+      useOptimisticBuyShare({ vaultId, userAddress, onExecuteTx: 'not-a-function' }),
+    );
+
+    await act(async () => {
+      await expect(result.current.buySharesOptimistically({ amount: 2 })).rejects.toThrow(
+        /onExecuteTx/,
+      );
+    });
+
+    expect(result.current.optimisticState).toBeNull();
+    expect(getQueryData(cacheKey).shares).toBe(10);
+  });
+
+  it('returns only the hash produced by the executor (#1201)', async () => {
+    const stellarHash = 'a'.repeat(64);
+    const successTx = vi.fn().mockResolvedValue({ success: true, txHash: stellarHash });
+
+    const { result } = renderHook(() =>
+      useOptimisticBuyShare({ vaultId, userAddress, onExecuteTx: successTx }),
+    );
+
+    let res;
+    await act(async () => {
+      res = await result.current.buySharesOptimistically({ amount: 1 });
+    });
+
+    expect(successTx).toHaveBeenCalledWith({ amount: 1 });
+    expect(res.txHash).toBe(stellarHash);
+    expect(res.txHash).toMatch(/^[0-9a-f]{64}$/);
+  });
 });
