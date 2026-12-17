@@ -18,9 +18,24 @@ export function tenantContextMiddleware(db) {
         tenantId = req.user.tenantId;
       }
 
-      // If no tenant is specified, reject the request in a strict multi-tenant environment
+      // If no tenant is specified the behaviour depends on MULTI_TENANT_STRICT.
+      // It defaults to true in production, where requests without a tenant are
+      // rejected. When strict mode is off, the default tenant is used for
+      // backward compatibility on public routes such as health checks.
       if (!tenantId) {
-        // Fallback for system admin or backward compatibility if configured
+        const strict = process.env.MULTI_TENANT_STRICT !== undefined
+          ? process.env.MULTI_TENANT_STRICT !== 'false'
+          : process.env.NODE_ENV === 'production';
+
+        if (strict) {
+          return res.status(400).json({
+            error: 'Tenant identifier is required',
+            code: 'TENANT_REQUIRED',
+            requestId: req.requestId,
+          });
+        }
+
+        // Fallback for system admin or backward compatibility when not strict
         tenantId = process.env.DEFAULT_TENANT_ID || 'default_tenant';
       }
 
