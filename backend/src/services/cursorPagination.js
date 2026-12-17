@@ -1,6 +1,6 @@
-import { createHash, randomBytes } from 'crypto';
+import { createHmac, timingSafeEqual } from 'crypto';
 
-const CURSOR_VERSION = 1;
+const CURSOR_VERSION = 2;
 const CURSOR_TTL_MS = parseInt(process.env.CURSOR_TTL_SECONDS) * 1000 || 3600000;
 const MAX_PAGE_SIZE = 100;
 const MIN_PAGE_SIZE = 1;
@@ -26,7 +26,15 @@ class CursorError extends Error {
 }
 
 function hmac(data) {
-  return createHash('sha256').update(`${CURSOR_SECRET}:${JSON.stringify(data)}`).digest('hex').slice(0, 16);
+  return createHmac('sha256', CURSOR_SECRET).update(JSON.stringify(data)).digest('hex');
+}
+
+function verifyHmac(data, signature) {
+  if (typeof signature !== 'string') return false;
+  const expected = hmac(data);
+  const actualBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf);
 }
 
 export function encodeCursor(sortValue, secondarySort, direction, sortField) {
@@ -53,8 +61,8 @@ export function decodeCursor(cursor) {
       throw new CursorError('Invalid cursor version', 'INVALID_CURSOR_VERSION');
     }
 
-    const expectedSig = hmac({ v: payload.v, sv: payload.sv, ss: payload.ss, d: payload.d, sf: payload.sf, t: payload.t });
-    if (payload.sig !== expectedSig) {
+    const signedData = { v: payload.v, sv: payload.sv, ss: payload.ss, d: payload.d, sf: payload.sf, t: payload.t };
+    if (!verifyHmac(signedData, payload.sig)) {
       throw new CursorError('Cursor signature mismatch - possible tampering', 'CURSOR_TAMPERED');
     }
 
