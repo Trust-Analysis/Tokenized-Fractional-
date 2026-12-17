@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 export class BillingService {
   constructor(options = {}) {
     this.logger = options.logger || console;
@@ -57,10 +59,11 @@ export class BillingService {
         });
         subscription.customerId = customer.id;
 
+        const apiKeyHash = createHash('sha256').update(apiKey).digest('hex');
         const stripeSub = await this.stripe.subscriptions.create({
           customer: customer.id,
           items: [{ price: this._getStripePriceId(tier) }],
-          metadata: { apiKey },
+          metadata: { apiKeyHash },
         });
         subscription.stripeSubscriptionId = stripeSub.id;
       } catch (error) {
