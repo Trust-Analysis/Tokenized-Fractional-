@@ -1,8 +1,19 @@
+import { formatLocalNumber, getActiveLanguage } from './i18nFormatters';
+
 const STROOP = 10_000_000;
 
-export function formatPrice(stroops) {
-  if (stroops == null) return '0.00';
-  return (stroops / STROOP).toLocaleString(undefined, {
+/**
+ * Format a stroop amount as XLM using the application's selected language.
+ * Delegates to the shared i18n number formatter so the browser locale is
+ * never used implicitly (Issue #1209).
+ *
+ * @param {number|bigint|null|undefined} stroops
+ * @param {string} [languageCode] defaults to the active i18next language
+ * @returns {string}
+ */
+export function formatPrice(stroops, languageCode = getActiveLanguage()) {
+  const value = stroops == null ? 0 : Number(stroops) / STROOP;
+  return formatLocalNumber(value, languageCode, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 7,
   });

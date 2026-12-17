@@ -3,31 +3,35 @@
 
 import React, { useState, useMemo } from 'react';
 import Card from '../Card/Card';
-import { formatLocalCurrency } from '../../utils/i18nFormatters';
+import {
+  formatLocalCurrency,
+  formatLocalNumber,
+  getActiveLanguage,
+} from '../../utils/i18nFormatters';
 import styles from './InvestmentCalculator.module.css';
 
 /** Stroops per XLM */
 const STROOP = 10_000_000;
 
 /**
- * Format a stroops value as XLM with 2 decimal places.
+ * Format a stroops value as XLM with 2 decimal places in the selected language.
  * @param {number} stroops
  * @returns {string}
  */
 function xlm(stroops) {
-  return (stroops / STROOP).toLocaleString(undefined, {
+  return formatLocalNumber(stroops / STROOP, getActiveLanguage(), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 }
 
 /**
- * Format a plain number as a percentage string.
+ * Format a plain number as a percentage string in the selected language.
  * @param {number} value
  * @returns {string}
  */
 function formatPercent(value) {
-  return value.toLocaleString(undefined, {
+  return formatLocalNumber(value, getActiveLanguage(), {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
@@ -227,14 +231,14 @@ export default function InvestmentCalculator({
             {xlm(calc.initialInvestmentStroops)} XLM
           </span>
           <span className={styles.summarySubValue}>
-            ≈ {formatLocalCurrency(calc.initialInvestmentUsd, 'USD')}
+            ≈ {formatLocalCurrency(calc.initialInvestmentUsd, 'USD', getActiveLanguage())}
           </span>
         </div>
 
         <div className={`${styles.summaryCard} ${styles.summaryCardAccent}`}>
           <span className={styles.summaryLabel}>Projected value ({years} yr{years !== 1 ? 's' : ''})</span>
           <span className={styles.summaryValue}>
-            {formatLocalCurrency(calc.projectedValueUsd, 'USD')}
+            {formatLocalCurrency(calc.projectedValueUsd, 'USD', getActiveLanguage())}
           </span>
           <span className={styles.summarySubValue}>
             at {appreciationRate}%/yr
@@ -244,7 +248,7 @@ export default function InvestmentCalculator({
         <div className={styles.summaryCard}>
           <span className={styles.summaryLabel}>Projected gain</span>
           <span className={`${styles.summaryValue} ${calc.gainUsd >= 0 ? styles.gain : styles.loss}`}>
-            {calc.gainUsd >= 0 ? '+' : '-'}{formatLocalCurrency(Math.abs(calc.gainUsd), 'USD')}
+            {calc.gainUsd >= 0 ? '+' : '-'}{formatLocalCurrency(Math.abs(calc.gainUsd), 'USD', getActiveLanguage())}
           </span>
           <span className={styles.summarySubValue}>
             {calc.gainPct >= 0 ? '+' : ''}{formatPercent(calc.gainPct)}% total return
@@ -268,9 +272,11 @@ export default function InvestmentCalculator({
               {calc.yearlyData.map(row => (
                 <tr key={row.year} className={styles.tr}>
                   <td className={styles.td}>{row.year}</td>
-                  <td className={styles.td}>{formatLocalCurrency(row.value, 'USD')}</td>
+                  <td className={styles.td}>
+                    {formatLocalCurrency(row.value, 'USD', getActiveLanguage())}
+                  </td>
                   <td className={`${styles.td} ${styles.gain}`}>
-                    +{formatLocalCurrency(row.gain, 'USD')}
+                    +{formatLocalCurrency(row.gain, 'USD', getActiveLanguage())}
                   </td>
                 </tr>
               ))}

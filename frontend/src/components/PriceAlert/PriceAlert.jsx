@@ -5,7 +5,10 @@ import Card from '../Card/Card';
 import { useToastStore } from '../../store/useToastStore';
 import { readJson, writeJson, STORAGE_KEYS } from '../../lib/storage';
 import { LOCAL_DATA_CLEARED } from '../../lib/profilePrivacy';
+import { formatPrice } from '../../utils/feeCalculator';
 import styles from './PriceAlert.module.css';
+
+const STROOP = 10_000_000;
 
 const isAlertList = (value) => Array.isArray(value);
 
@@ -15,12 +18,6 @@ function loadAlerts() {
 
 function saveAlerts(alerts) {
   writeJson(STORAGE_KEYS.PRICE_ALERTS, alerts);
-}
-
-const STROOP = 10_000_000;
-
-function formatPrice(stroops) {
-  return (stroops / STROOP).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 7 });
 }
 
 export default function PriceAlert({ contractId, assetTitle, currentPrice }) {

@@ -5,6 +5,7 @@
 
 import { format, formatDistance, parseISO, isValid } from 'date-fns';
 import { enUS, es, fr, de } from 'date-fns/locale';
+import i18n from 'i18next';
 
 // Language to date-fns locale mapping
 const LOCALE_MAP = {
@@ -91,6 +92,19 @@ export const formatLocalDistance = (date1, date2 = new Date(), languageCode = 'e
   } catch (error) {
     console.error('Error formatting distance:', error);
     return '';
+  }
+};
+
+/**
+ * Get the application's currently selected language from i18next.
+ * Falls back to 'en' when i18next is not initialized (for example in unit tests).
+ * @returns {string} Active language code
+ */
+export const getActiveLanguage = () => {
+  try {
+    return i18n.resolvedLanguage || i18n.language || 'en';
+  } catch {
+    return 'en';
   }
 };
 
@@ -278,6 +292,7 @@ export const getLanguageDirection = (languageCode) => {
 };
 
 export default {
+  getActiveLanguage,
   getBrowserLocale,
   getSafeLocale,
   getDateLocale,
