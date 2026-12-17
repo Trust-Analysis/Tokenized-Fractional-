@@ -2,14 +2,11 @@ import React from 'react';
 import Modal from '../Modal/Modal';
 import Button from '../Button/Button';
 import Spinner from '../Spinner/Spinner';
+import { formatPrice } from '../../utils/feeCalculator';
 import styles from './ConfirmPurchase.module.css';
 
-function formatPrice(stroops) {
-  if (stroops == null) return '0.00 XLM';
-  return `${(Number(stroops) / 1e7).toLocaleString(undefined, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 7,
-  })} XLM`;
+function formatXlmPrice(stroops) {
+  return `${formatPrice(stroops)} XLM`;
 }
 
 /**
@@ -119,7 +116,7 @@ export default function ConfirmPurchase({
           <div className={styles.successIcon}>✓</div>
           <h3>Share Purchase Completed!</h3>
           <p>
-            You successfully purchased <strong>{shares} share{shares > 1 ? 's' : ''}</strong> for <strong>{formatPrice(totalCostStroops)}</strong>.
+            You successfully purchased <strong>{shares} share{shares > 1 ? 's' : ''}</strong> for <strong>{formatXlmPrice(totalCostStroops)}</strong>.
           </p>
           {txHash && (
             <div className={styles.txHashRow}>
@@ -165,23 +162,23 @@ export default function ConfirmPurchase({
               </tr>
               <tr>
                 <th>Price Per Share</th>
-                <td>{formatPrice(pricePerShare)}</td>
+                <td>{formatXlmPrice(pricePerShare)}</td>
               </tr>
               <tr>
                 <th>Base Cost</th>
-                <td>{formatPrice(baseCostStroops)}</td>
+                <td>{formatXlmPrice(baseCostStroops)}</td>
               </tr>
               <tr>
                 <th>Platform Fee (0.5%)</th>
-                <td>{formatPrice(platformFeeStroops)}</td>
+                <td>{formatXlmPrice(platformFeeStroops)}</td>
               </tr>
               <tr>
                 <th>Network / Gas Fee ({gasTier})</th>
-                <td>{formatPrice(networkFeeStroops)}</td>
+                <td>{formatXlmPrice(networkFeeStroops)}</td>
               </tr>
               <tr className={styles.totalRow}>
                 <th>Total Cost</th>
-                <td className={styles.totalAmount}>{formatPrice(totalCostStroops)}</td>
+                <td className={styles.totalAmount}>{formatXlmPrice(totalCostStroops)}</td>
               </tr>
             </tbody>
           </table>
