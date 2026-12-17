@@ -62,7 +62,7 @@ import { requireSanitization } from './middleware/sanitizationMiddleware.js';
 import { v1 } from './routes/rwa.js';
 import { swaggerSpec } from '../docs.js';
 import { initDatabase, getDatabase } from './services/database.js';
-import { getSqlInjectionGuard, sqlInjectionGuardMiddleware, createSqlInjectionGuardRoutes } from './services/sqlInjectionGuard.js';
+import { getSqlInjectionGuard, getSqlInjectionBlockPolicy, sqlInjectionGuardMiddleware, createSqlInjectionGuardRoutes } from './services/sqlInjectionGuard.js';
 import { createApiKeyService } from './services/apiKeyService.js';
 import { createApiKeysRouter } from './routes/apiKeys.js';
 import { createTransactionService } from './services/transactionService.js';
@@ -184,7 +184,7 @@ export async function initializeApp() {
     const sqlInjectionGuardRoutes = createSqlInjectionGuardRoutes(sqlGuard, adminAuth);
     app.use('/api/v1/sql-injection-guard', sqlInjectionGuardRoutes);
     app.use('/api/sql-injection-guard', sqlInjectionGuardRoutes);
-    logger.info('SQL injection guard initialized');
+    logger.info({ policy: getSqlInjectionBlockPolicy() }, 'SQL injection guard initialized');
 
     // Create API key service
     apiKeyService = createApiKeyService(db, logger);

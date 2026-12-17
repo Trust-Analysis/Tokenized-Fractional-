@@ -18,7 +18,32 @@ import { logger } from './logger.js';
 
 // ── Configuration ────────────────────────────────────────────────────────────
 
-const BLOCK_POLICY = process.env.SQL_INJECTION_BLOCK_POLICY || 'strict'; // 'strict' | 'warn' | 'off'
+const ALLOWED_BLOCK_POLICIES = ['strict', 'warn', 'off'];
+const ALLOW_INSECURE_SQL_POLICY =
+  process.env.SQL_INJECTION_ALLOW_OFF_IN_PRODUCTION === 'true';
+
+function resolveBlockPolicy() {
+  const configured = (process.env.SQL_INJECTION_BLOCK_POLICY || 'strict').toLowerCase();
+  const policy = ALLOWED_BLOCK_POLICIES.includes(configured) ? configured : 'strict';
+
+  if (process.env.NODE_ENV === 'production' && policy === 'off' && !ALLOW_INSECURE_SQL_POLICY) {
+    throw new Error(
+      "SQL_INJECTION_BLOCK_POLICY='off' is refused in production. " +
+        'Set SQL_INJECTION_ALLOW_OFF_IN_PRODUCTION=true to override.',
+    );
+  }
+
+  return policy;
+}
+
+const BLOCK_POLICY = resolveBlockPolicy(); // 'strict' | 'warn' | 'off'
+
+/**
+ * Return the effective SQL injection block policy.
+ */
+export function getSqlInjectionBlockPolicy() {
+  return BLOCK_POLICY;
+}
 const MAX_QUERY_COMPLEXITY = parseInt(process.env.SQL_MAX_QUERY_COMPLEXITY, 10) || 100;
 const AUDIT_ENABLED = process.env.SQL_AUDIT_ENABLED !== 'false';
 const ANOMALY_THRESHOLD = parseInt(process.env.SQL_ANOMALY_THRESHOLD, 10) || 5;
@@ -726,6 +751,11 @@ export function sqlInjectionGuardMiddleware(db, guard) {
  */
 export function createSqlInjectionGuardRoutes(guard, adminAuth) {
   const router = Router();
+
+  // GET /sql-injection-guard/health - Report the active guard policy
+  router.get('/health', adminAuth, (_req, res) => {
+    res.json({ status: 'ok', policy: getSqlInjectionBlockPolicy() });
+  });
 
   // GET /sql-injection-guard/stats - Get guard statistics
   router.get('/stats', adminAuth, (req, res) => {
