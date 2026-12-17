@@ -57,8 +57,44 @@ class WebhookService {
     return this.webhooks.get(id) || null;
   }
 
+  /**
+   * Return a webhook safe for API responses: never expose the secret,
+   * only the last four characters as a fingerprint.
+   */
+  toPublicWebhook(webhook) {
+    if (!webhook) return null;
+    const { secret, ...rest } = webhook;
+    return {
+      ...rest,
+      secretLast4: secret ? secret.slice(-4) : null,
+    };
+  }
+
   listWebhooks() {
-    return Array.from(this.webhooks.values());
+    return Array.from(this.webhooks.values()).map(webhook => this.toPublicWebhook(webhook));
+  }
+
+  /**
+   * Rotate a webhook's secret and return the new secret once.
+   */
+  rotateSecret(id) {
+    const webhook = this.getWebhook(id);
+    if (!webhook) {
+      throw new Error('Webhook not found');
+    }
+
+    const newSecret = randomBytes(32).toString('hex');
+    const updated = {
+      ...webhook,
+      secret: newSecret,
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.webhooks.set(id, updated);
+    return {
+      ...this.toPublicWebhook(updated),
+      secret: newSecret,
+    };
   }
 
   updateWebhook(id, updates = {}) {
