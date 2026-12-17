@@ -1,10 +1,15 @@
 /**
- * Error-mapping layer (Issue #720).
+ * Error-mapping layer (Issues #720, #1272).
  *
- * Raw RPC/contract error strings produced by the Soroban layer — Rust `panic!()` text
- * ("Marketplace is paused"), host errors ("HostError: Error(Contract, #8)") and transport
- * failures ("TypeError: Failed to fetch") — are never shown verbatim to end users.
- * Every error is translated here into plain-language copy plus a suggested next step.
+ * Raw RPC/contract error strings and structured error objects produced by the Soroban
+ * layer — `#[contracterror]` codes ("HostError: Error(Contract, #8)"), Stellar/Horizon
+ * result codes (`tx_bad_seq`, `op_underfunded`), HTTP status codes (`429`, `503`), Rust
+ * `panic!()` text ("Marketplace is paused"), and transport failures ("TypeError: Failed
+ * to fetch") — are never shown verbatim to end users.
+ *
+ * Classification prefers structured codes (contract error enums, RPC/operation result
+ * codes, and HTTP status codes) before falling back to specificity-ranked substring
+ * matching over `ERROR_CATALOG`.
  *
  * Errors we do not recognise fall back to GENERIC_ERROR_MESSAGE, and always keep the raw
  * string available on expand so support can still see what the node actually returned.
@@ -400,7 +405,7 @@ export const ERROR_CATALOG = [
     severity: ERROR_SEVERITIES.WARNING,
     message: 'The network is busy right now.',
     nextStep: 'Wait about a minute before trying again — too many requests are hitting the RPC endpoint.',
-    patterns: ['429', 'too many requests', 'rate limit', 'rate_limit'],
+    patterns: ['too many requests', 'rate limit', 'rate_limit'],
   },
   {
     code: 'RPC_UNAVAILABLE',
@@ -408,7 +413,7 @@ export const ERROR_CATALOG = [
     severity: ERROR_SEVERITIES.WARNING,
     message: 'The network is temporarily unavailable.',
     nextStep: 'Soroban is likely under maintenance. Check status.stellar.org and try again shortly.',
-    patterns: ['503', 'service unavailable', 'bad gateway', '502', '504', 'gateway timeout'],
+    patterns: ['service unavailable', 'bad gateway', 'gateway timeout'],
   },
   {
     code: 'RPC_TIMEOUT',
@@ -447,27 +452,119 @@ export const ERROR_CATALOG = [
  * surfaces these as "HostError: Error(Contract, #8)" with no accompanying text.
  */
 export const CONTRACT_ERROR_CODES = {
-  1: { code: 'NOT_AUTHORIZED', message: 'Your wallet is not authorised to perform this action.', nextStep: 'Admin-only actions have to be run by the contract administrator. Contact the marketplace operator.' },
-  2: { code: 'ALREADY_INITIALIZED', message: 'This asset has already been created.', nextStep: 'Open the existing asset instead of creating a new one.' },
-  3: { code: 'NOT_INITIALIZED', message: 'The contract is not fully set up yet.', nextStep: 'This is an operator issue. Verify the contract address is correct, or contact the marketplace operator.' },
-  4: { code: 'ASSET_NOT_FOUND', message: 'That asset could not be found.', nextStep: 'It may have been archived. Refresh the page and pick another asset.' },
-  5: { code: 'ASSET_ALREADY_ACTIVE', message: 'This asset is already active.', nextStep: 'No action needed — open the asset to buy shares.' },
-  6: { code: 'ASSET_ALREADY_INACTIVE', message: 'This asset is already inactive.', nextStep: 'No action needed — the asset is already paused.' },
-  7: { code: 'ASSET_ARCHIVED', message: 'This asset has been archived and can no longer be traded.', nextStep: 'Choose one of the active assets instead.' },
-  8: { code: 'INSUFFICIENT_SHARES', message: 'You do not have enough shares for this action.', nextStep: 'Reduce the amount to what your portfolio shows, or wait for any pending shares to settle.' },
-  9: { code: 'INVALID_AMOUNT', message: 'That amount is not valid.', nextStep: 'Enter a whole number greater than 0 and try again.' },
-  10: { code: 'INVALID_PRICING_MODEL', message: 'The asset uses a pricing model that does not support this action.', nextStep: 'Contact the operator if you believe this is a mistake.' },
-  11: { code: 'TOKEN_NOT_ACCEPTED', message: 'This payment token is not accepted by the marketplace.', nextStep: 'Pick one of the accepted payment tokens on the buy form.' },
-  12: { code: 'TRANSFER_FAILED', message: 'The token transfer did not go through.', nextStep: 'No funds moved. Try again in a moment.' },
-  13: { code: 'ASSET_COUNT_EXHAUSTED', message: 'This contract has no room for more assets.', nextStep: 'Contact the operator to have capacity added.' },
-  14: { code: 'NAME_TOO_LONG', message: 'That asset name is too long.', nextStep: 'Shorten the name and save again.' },
-  15: { code: 'TREASURY_NOT_SET', message: 'No treasury has been set for this asset yet.', nextStep: 'The operator needs to configure a treasury before trading can start.' },
-  16: { code: 'INVALID_CURATOR_SET', message: 'The list of curators for this asset is invalid.', nextStep: 'Contact the operator to correct the curator list.' },
-  17: { code: 'INSUFFICIENT_APPROVALS', message: 'This transfer needs the owner’s approval first.', nextStep: 'Ask the share owner to approve the transfer, then submit it again.' },
-  18: { code: 'NOT_A_CURATOR', message: 'Your wallet is not a curator for this asset.', nextStep: 'Only curators can perform this action. Ask an existing curator to run it.' },
+  1: { code: 'NOT_AUTHORIZED', enumName: 'NotAuthorized', category: ERROR_CATEGORIES.ACCESS, severity: ERROR_SEVERITIES.ERROR, message: 'Your wallet is not authorised to perform this action.', nextStep: 'Admin-only actions have to be run by the contract administrator. Contact the marketplace operator.' },
+  2: { code: 'ALREADY_INITIALIZED', enumName: 'AlreadyInitialized', category: ERROR_CATEGORIES.CONFIG, severity: ERROR_SEVERITIES.ERROR, message: 'This asset has already been created.', nextStep: 'Open the existing asset instead of creating a new one.' },
+  3: { code: 'NOT_INITIALIZED', enumName: 'NotInitialized', category: ERROR_CATEGORIES.CONFIG, severity: ERROR_SEVERITIES.ERROR, message: 'The contract is not fully set up yet.', nextStep: 'This is an operator issue. Verify the contract address is correct, or contact the marketplace operator.' },
+  4: { code: 'ASSET_NOT_FOUND', enumName: 'AssetNotFound', category: ERROR_CATEGORIES.VALIDATION, severity: ERROR_SEVERITIES.ERROR, message: 'That asset could not be found.', nextStep: 'It may have been archived. Refresh the page and pick another asset.' },
+  5: { code: 'ASSET_ALREADY_ACTIVE', enumName: 'AssetAlreadyActive', category: ERROR_CATEGORIES.VALIDATION, severity: ERROR_SEVERITIES.WARNING, message: 'This asset is already active.', nextStep: 'No action needed — open the asset to buy shares.' },
+  6: { code: 'ASSET_ALREADY_INACTIVE', enumName: 'AssetAlreadyInactive', category: ERROR_CATEGORIES.PAUSED, severity: ERROR_SEVERITIES.WARNING, message: 'This asset is already inactive.', nextStep: 'No action needed — the asset is already paused.' },
+  7: { code: 'ASSET_ARCHIVED', enumName: 'AssetArchived', category: ERROR_CATEGORIES.PAUSED, severity: ERROR_SEVERITIES.WARNING, message: 'This asset has been archived and can no longer be traded.', nextStep: 'Choose one of the active assets instead.' },
+  8: { code: 'INSUFFICIENT_SHARES', enumName: 'InsufficientShares', category: ERROR_CATEGORIES.INSUFFICIENT_SHARES, severity: ERROR_SEVERITIES.ERROR, message: 'You do not have enough shares for this action.', nextStep: 'Reduce the amount to what your portfolio shows, or wait for any pending shares to settle.' },
+  9: { code: 'INVALID_AMOUNT', enumName: 'InvalidAmount', category: ERROR_CATEGORIES.VALIDATION, severity: ERROR_SEVERITIES.ERROR, message: 'That amount is not valid.', nextStep: 'Enter a whole number greater than 0 and try again.' },
+  10: { code: 'INVALID_PRICING_MODEL', enumName: 'InvalidPricingModel', category: ERROR_CATEGORIES.CONFIG, severity: ERROR_SEVERITIES.ERROR, message: 'The asset uses a pricing model that does not support this action.', nextStep: 'Contact the operator if you believe this is a mistake.' },
+  11: { code: 'TOKEN_NOT_ACCEPTED', enumName: 'TokenNotAccepted', category: ERROR_CATEGORIES.CONFIG, severity: ERROR_SEVERITIES.ERROR, message: 'This payment token is not accepted by the marketplace.', nextStep: 'Pick one of the accepted payment tokens on the buy form.' },
+  12: { code: 'TRANSFER_FAILED', enumName: 'TransferFailed', category: ERROR_CATEGORIES.NETWORK, severity: ERROR_SEVERITIES.ERROR, message: 'The token transfer did not go through.', nextStep: 'No funds moved. Try again in a moment.' },
+  13: { code: 'ASSET_COUNT_EXHAUSTED', enumName: 'AssetCountExhausted', category: ERROR_CATEGORIES.LIMIT, severity: ERROR_SEVERITIES.ERROR, message: 'This contract has no room for more assets.', nextStep: 'Contact the operator to have capacity added.' },
+  14: { code: 'NAME_TOO_LONG', enumName: 'NameTooLong', category: ERROR_CATEGORIES.VALIDATION, severity: ERROR_SEVERITIES.ERROR, message: 'That asset name is too long.', nextStep: 'Shorten the name and save again.' },
+  15: { code: 'TREASURY_NOT_SET', enumName: 'TreasuryNotSet', category: ERROR_CATEGORIES.CONFIG, severity: ERROR_SEVERITIES.ERROR, message: 'No treasury has been set for this asset yet.', nextStep: 'The operator needs to configure a treasury before trading can start.' },
+  16: { code: 'INVALID_CURATOR_SET', enumName: 'InvalidCuratorSet', category: ERROR_CATEGORIES.CONFIG, severity: ERROR_SEVERITIES.ERROR, message: 'The list of curators for this asset is invalid.', nextStep: 'Contact the operator to correct the curator list.' },
+  17: { code: 'INSUFFICIENT_APPROVALS', enumName: 'InsufficientApprovals', category: ERROR_CATEGORIES.ACCESS, severity: ERROR_SEVERITIES.ERROR, message: 'This transfer needs the owner’s approval first.', nextStep: 'Ask the share owner to approve the transfer, then submit it again.' },
+  18: { code: 'NOT_A_CURATOR', enumName: 'NotACurator', category: ERROR_CATEGORIES.ACCESS, severity: ERROR_SEVERITIES.ERROR, message: 'Your wallet is not a curator for this asset.', nextStep: 'Only curators can perform this action. Ask an existing curator to run it.' },
+  19: { code: 'REENTRANCY_DETECTED', enumName: 'ReentrantCall', category: ERROR_CATEGORIES.PAUSED, severity: ERROR_SEVERITIES.WARNING, message: 'This transaction was blocked by the contract’s reentrancy guard.', nextStep: 'Wait a few seconds and submit the transaction again — a previous one may still be settling.' },
+  20: { code: 'KYC_REQUIRED', enumName: 'KYCRequired', category: ERROR_CATEGORIES.ACCESS, severity: ERROR_SEVERITIES.ERROR, message: 'Identity verification (KYC) is required for this asset.', nextStep: 'Complete KYC verification with the operator before trading this asset.' },
+  21: { code: 'ACCREDITATION_REQUIRED', enumName: 'AccreditationRequired', category: ERROR_CATEGORIES.ACCESS, severity: ERROR_SEVERITIES.ERROR, message: 'Investor accreditation is required for this asset.', nextStep: 'Submit accreditation proof to the operator before purchasing shares.' },
+  22: { code: 'BELOW_MIN_INVESTMENT', enumName: 'BelowMinInvestment', category: ERROR_CATEGORIES.LIMIT, severity: ERROR_SEVERITIES.WARNING, message: 'This purchase is below the minimum investment amount.', nextStep: 'Increase the number of shares to meet the asset’s minimum investment.' },
+  23: { code: 'EXCEEDS_MAX_PER_INVESTOR', enumName: 'ExceedsMaxPerInvestor', category: ERROR_CATEGORIES.LIMIT, severity: ERROR_SEVERITIES.WARNING, message: 'This purchase exceeds the maximum holding allowed per investor.', nextStep: 'Enter a smaller number of shares within the per-investor cap.' },
+  24: { code: 'RESTRICTED_JURISDICTION', enumName: 'RestrictedJurisdiction', category: ERROR_CATEGORIES.ACCESS, severity: ERROR_SEVERITIES.ERROR, message: 'This asset is not available in your jurisdiction.', nextStep: 'Choose an asset eligible for your region, or contact support for compliance details.' },
+  25: { code: 'ASSET_PAUSED', enumName: 'AssetPaused', category: ERROR_CATEGORIES.PAUSED, severity: ERROR_SEVERITIES.WARNING, message: 'Trading for this asset is temporarily paused.', nextStep: 'Wait for the operator to resume this asset, then try again.' },
 };
 
-const HOST_ERROR_CODE_PATTERN = /error\s*\(\s*contract\s*,\s*#\s*(\d+)\s*\)|hosterror:\s*#\s*(\d+)/i;
+/**
+ * Structured Stellar/Soroban RPC, Horizon, wallet, and transport result codes
+ * mapped directly to canonical `ERROR_CATALOG` codes.
+ */
+export const RPC_RESULT_CODE_MAP = {
+  // Funding / balance
+  tx_insufficient_balance: 'INSUFFICIENT_BALANCE',
+  tx_insufficient_fee: 'INSUFFICIENT_BALANCE',
+  op_insufficient_balance: 'INSUFFICIENT_BALANCE',
+  op_underfunded: 'INSUFFICIENT_BALANCE',
+  insufficient_balance: 'INSUFFICIENT_BALANCE',
+
+  // Sequence / timing
+  tx_bad_seq: 'BAD_SEQUENCE',
+  tx_too_early: 'BAD_SEQUENCE',
+  tx_too_late: 'RPC_TIMEOUT',
+
+  // Access / auth / signing
+  tx_bad_auth: 'SIGNING_FAILED',
+  tx_bad_auth_extra: 'SIGNING_FAILED',
+  op_bad_auth: 'SIGNING_FAILED',
+  op_not_authorized: 'NOT_AUTHORIZED',
+  not_a_curator: 'NOT_AUTHORIZED',
+  insufficient_approvals: 'APPROVAL_REQUIRED',
+  tx_no_source_account: 'WALLET_NOT_CONNECTED',
+
+  // Validation / config
+  invalid_amount: 'INVALID_AMOUNT',
+  token_not_accepted: 'INVALID_PAYMENT_TOKEN',
+  not_initialized: 'CONTRACT_NOT_INITIALIZED',
+  already_initialized: 'CONTRACT_NOT_INITIALIZED',
+
+  // Wallet
+  user_rejected: 'USER_REJECTED',
+  action_rejected: 'USER_REJECTED',
+  wallet_not_connected: 'WALLET_NOT_CONNECTED',
+
+  // Transport / RPC
+  econnrefused: 'RPC_UNREACHABLE',
+  enotfound: 'RPC_UNREACHABLE',
+  err_network: 'RPC_UNREACHABLE',
+  err_connection: 'RPC_UNREACHABLE',
+  err_internet_disconnected: 'RPC_UNREACHABLE',
+  etimedout: 'RPC_TIMEOUT',
+  econnaborted: 'RPC_TIMEOUT',
+  rate_limit: 'RPC_RATE_LIMITED',
+  rate_limited: 'RPC_RATE_LIMITED',
+  too_many_requests: 'RPC_RATE_LIMITED',
+  service_unavailable: 'RPC_UNAVAILABLE',
+  bad_gateway: 'RPC_UNAVAILABLE',
+  gateway_timeout: 'RPC_UNAVAILABLE',
+
+  // Generic transaction wrapper failures (lower priority than specific op/domain errors)
+  tx_failed: 'TRANSACTION_FAILED',
+  tx_internal_error: 'TRANSACTION_FAILED',
+  txinternalerror: 'TRANSACTION_FAILED',
+};
+
+/** Structured HTTP status codes from RPC/Horizon transport responses. */
+export const HTTP_STATUS_CODE_MAP = {
+  429: 'RPC_RATE_LIMITED',
+  502: 'RPC_UNAVAILABLE',
+  503: 'RPC_UNAVAILABLE',
+  504: 'RPC_UNAVAILABLE',
+};
+
+const CATALOG_BY_CODE = new Map(ERROR_CATALOG.map((entry) => [entry.code, entry]));
+
+const CONTRACT_ERROR_NAME_TO_ID = new Map(
+  Object.entries(CONTRACT_ERROR_CODES).map(([id, entry]) => [
+    entry.enumName.toLowerCase(),
+    Number(id),
+  ]),
+);
+
+const GENERIC_CATALOG_CODES = new Set(['TRANSACTION_FAILED']);
+
+const HOST_ERROR_CODE_PATTERN =
+  /error\s*\(\s*contract\s*,\s*#\s*(\d+)\s*\)|hosterror:\s*#\s*(\d+)/i;
+const CONTRACT_ENUM_NAME_PATTERN = /\b(?:contracterror|error)::([A-Za-z][A-Za-z0-9_]*)\b/i;
+const HTTP_STATUS_PATTERN =
+  /(?:^|(?:\bhttp(?:\/\d(?:\.\d)?)?|\bstatus(?:\s+code)?|\berror)\s*[:=#]?\s*)\b(429|502|503|504)\b/i;
+const RPC_RESULT_TOKEN_PATTERN = new RegExp(
+  `\\b(${Object.keys(RPC_RESULT_CODE_MAP).join('|')})\\b`,
+  'gi',
+);
 
 /** Pull a human-readable raw string out of whatever the RPC/SDK layer threw at us. */
 export function extractRawMessage(error) {
@@ -496,12 +593,175 @@ export function extractRawMessage(error) {
 
 const normalize = (raw) => raw.toLowerCase().replace(/\s+/g, ' ').trim();
 
-/** Numeric contract error code embedded in a Soroban host error, if any. */
-export function extractContractErrorCode(raw) {
-  const match = HOST_ERROR_CODE_PATTERN.exec(raw);
-  if (!match) return null;
-  const code = Number.parseInt(match[1] ?? match[2], 10);
-  return Number.isNaN(code) ? null : code;
+function parseContractErrorIdentifier(value) {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) {
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number.parseInt(trimmed, 10);
+      return parsed > 0 ? parsed : null;
+    }
+    const stripped = trimmed.replace(/^(?:contracterror|error)::/i, '').toLowerCase();
+    if (CONTRACT_ERROR_NAME_TO_ID.has(stripped)) {
+      return CONTRACT_ERROR_NAME_TO_ID.get(stripped);
+    }
+  }
+  return null;
+}
+
+function resolveRawInput(errorOrRaw, rawOverride) {
+  if (typeof rawOverride === 'string') return rawOverride;
+  if (typeof errorOrRaw === 'string') return errorOrRaw;
+  return extractRawMessage(errorOrRaw);
+}
+
+/**
+ * Numeric contract error code extracted from a structured error object or Soroban host
+ * error string (e.g. `Error(Contract, #8)`, `HostError: #4`, `Error::InsufficientShares`),
+ * if any.
+ */
+export function extractContractErrorCode(errorOrRaw, rawOverride) {
+  if (errorOrRaw && typeof errorOrRaw === 'object') {
+    const structuredCandidates = [
+      errorOrRaw.contractErrorCode,
+      errorOrRaw.contractCode,
+      errorOrRaw.contractError,
+      errorOrRaw.hostError?.code,
+      errorOrRaw.hostError?.contractCode,
+      errorOrRaw.cause?.contractErrorCode,
+      errorOrRaw.cause?.contractCode,
+    ];
+    for (const candidate of structuredCandidates) {
+      const parsed = parseContractErrorIdentifier(candidate);
+      if (parsed != null) return parsed;
+    }
+  }
+
+  const raw = resolveRawInput(errorOrRaw, rawOverride);
+
+  if (!raw) return null;
+
+  const numericMatch = HOST_ERROR_CODE_PATTERN.exec(raw);
+  if (numericMatch) {
+    const code = Number.parseInt(numericMatch[1] ?? numericMatch[2], 10);
+    return Number.isNaN(code) ? null : code;
+  }
+
+  const enumMatch = CONTRACT_ENUM_NAME_PATTERN.exec(raw);
+  if (enumMatch) {
+    const id = CONTRACT_ERROR_NAME_TO_ID.get(enumMatch[1].toLowerCase());
+    if (id != null) return id;
+  }
+
+  return null;
+}
+
+function resolveStructuredToken(value) {
+  if (value == null) return null;
+
+  if (typeof value === 'number' && HTTP_STATUS_CODE_MAP[value]) {
+    return HTTP_STATUS_CODE_MAP[value];
+  }
+
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+
+  const upper = trimmed.toUpperCase();
+  if (CATALOG_BY_CODE.has(upper)) return upper;
+
+  const lower = trimmed.toLowerCase();
+  if (RPC_RESULT_CODE_MAP[lower]) return RPC_RESULT_CODE_MAP[lower];
+
+  if (/^\d{3}$/.test(trimmed)) {
+    const numericStatus = Number.parseInt(trimmed, 10);
+    if (HTTP_STATUS_CODE_MAP[numericStatus]) return HTTP_STATUS_CODE_MAP[numericStatus];
+  }
+
+  return null;
+}
+
+/**
+ * Extract a canonical `ERROR_CATALOG` code from structured RPC/Horizon/HTTP fields on an
+ * error object or structured result-code tokens embedded in raw text. Specific operation
+ * and transport codes take precedence over generic wrapper codes such as `tx_failed`.
+ */
+export function extractRpcResultCode(error, rawOverride) {
+  let genericMatch = null;
+
+  const consider = (candidate) => {
+    const resolved = resolveStructuredToken(candidate);
+    if (!resolved) return null;
+    if (GENERIC_CATALOG_CODES.has(resolved)) {
+      if (!genericMatch) genericMatch = resolved;
+      return null;
+    }
+    return resolved;
+  };
+
+  if (error && typeof error === 'object') {
+    const opArrays = [
+      error.result_codes?.operations,
+      error.extras?.result_codes?.operations,
+      error.response?.data?.extras?.result_codes?.operations,
+      error.errorResult?.operations,
+    ];
+    for (const ops of opArrays) {
+      if (Array.isArray(ops)) {
+        for (const opCode of ops) {
+          const hit = consider(opCode);
+          if (hit) return hit;
+        }
+      }
+    }
+
+    const directCandidates = [
+      error.resultCode,
+      error.result_code,
+      error.result_codes?.transaction,
+      error.extras?.result_codes?.transaction,
+      error.response?.data?.extras?.result_codes?.transaction,
+      typeof error.errorResult === 'string' ? error.errorResult : error.errorResult?.code,
+      error.code,
+      error.status,
+      error.statusCode,
+      error.response?.status,
+      error.cause?.code,
+      error.cause?.status,
+      error.cause?.statusCode,
+    ];
+    for (const candidate of directCandidates) {
+      const hit = consider(candidate);
+      if (hit) return hit;
+    }
+  }
+
+  const raw = resolveRawInput(error, rawOverride);
+
+  if (raw) {
+    RPC_RESULT_TOKEN_PATTERN.lastIndex = 0;
+    let tokenMatch = RPC_RESULT_TOKEN_PATTERN.exec(raw);
+    while (tokenMatch) {
+      const hit = consider(tokenMatch[1]);
+      if (hit) return hit;
+      tokenMatch = RPC_RESULT_TOKEN_PATTERN.exec(raw);
+    }
+
+    const httpMatch = HTTP_STATUS_PATTERN.exec(raw);
+    if (httpMatch) {
+      const hit = consider(Number.parseInt(httpMatch[1], 10));
+      if (hit) return hit;
+    }
+  }
+
+  return genericMatch;
+}
+
+function categoryForCode(code) {
+  const entry = CATALOG_BY_CODE.get(code);
+  return entry ? entry.category : ERROR_CATEGORIES.UNKNOWN;
 }
 
 function buildFallback(raw, context) {
@@ -517,46 +777,7 @@ function buildFallback(raw, context) {
   };
 }
 
-function matchCatalogEntry(normalizedRaw) {
-  return (
-    ERROR_CATALOG.find((entry) => entry.patterns.some((pattern) => normalizedRaw.includes(pattern))) ??
-    null
-  );
-}
-
-/**
- * Translate any thrown value into user-facing copy.
- *
- * @param {unknown} error   Error, string, or RPC response object from the Soroban layer.
- * @param {object} [context] Optional `{ operation, action }` metadata.
- * @returns {{
- *   code: string, category: string, severity: string,
- *   message: string, nextStep: string, isKnown: boolean, raw: string, operation: string|null,
- * }}
- */
-export function mapError(error, context = {}) {
-  const raw = extractRawMessage(error);
-
-  if (!raw) return buildFallback('', context);
-
-  const contractCode = extractContractErrorCode(raw);
-  if (contractCode != null && CONTRACT_ERROR_CODES[contractCode]) {
-    const known = CONTRACT_ERROR_CODES[contractCode];
-    return {
-      code: known.code,
-      category: categoryForCode(known.code),
-      severity: ERROR_SEVERITIES.ERROR,
-      message: known.message,
-      nextStep: known.nextStep,
-      isKnown: true,
-      raw,
-      operation: context.operation ?? null,
-    };
-  }
-
-  const entry = matchCatalogEntry(normalize(raw));
-  if (!entry) return buildFallback(raw, context);
-
+function formatCatalogMatch(entry, raw, context) {
   return {
     code: entry.code,
     category: entry.category,
@@ -569,9 +790,113 @@ export function mapError(error, context = {}) {
   };
 }
 
-function categoryForCode(code) {
-  const entry = ERROR_CATALOG.find((candidate) => candidate.code === code);
-  return entry ? entry.category : ERROR_CATEGORIES.UNKNOWN;
+/**
+ * Fallback substring matching over `ERROR_CATALOG` (or a custom catalog array).
+ * Eliminates any match whose pattern is strictly contained inside another matched
+ * pattern and prefers specific domain errors over generic wrappers, so overlapping
+ * patterns resolve deterministically regardless of catalog ordering.
+ */
+export function matchCatalogEntry(normalizedRaw, catalog = ERROR_CATALOG) {
+  if (!normalizedRaw) return null;
+
+  const matches = [];
+  for (let index = 0; index < catalog.length; index += 1) {
+    const entry = catalog[index];
+    let bestPattern = null;
+    for (const pattern of entry.patterns) {
+      if (normalizedRaw.includes(pattern)) {
+        if (!bestPattern || pattern.length > bestPattern.length) {
+          bestPattern = pattern;
+        }
+      }
+    }
+    if (bestPattern) {
+      matches.push({
+        entry,
+        pattern: bestPattern,
+        index,
+        isGeneric: GENERIC_CATALOG_CODES.has(entry.code),
+      });
+    }
+  }
+
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0].entry;
+
+  const specific = matches.filter(
+    (candidate) =>
+      !matches.some(
+        (other) =>
+          other !== candidate &&
+          other.pattern.length > candidate.pattern.length &&
+          other.pattern.includes(candidate.pattern),
+      ),
+  );
+
+  const pool = specific.length > 0 ? specific : matches;
+
+  pool.sort((a, b) => {
+    if (a.isGeneric !== b.isGeneric) return a.isGeneric ? 1 : -1;
+    if (b.pattern.length !== a.pattern.length) return b.pattern.length - a.pattern.length;
+    return a.index - b.index;
+  });
+
+  return pool[0].entry;
+}
+
+/**
+ * Translate any thrown value into user-facing copy.
+ *
+ * Resolution order:
+ * 1. Structured Soroban `#[contracterror]` code (object fields, `Error(Contract, #N)`,
+ *    `HostError: #N`, or `Error::VariantName`).
+ * 2. Specific structured RPC / Horizon / HTTP / transport result code.
+ * 3. Specificity-ranked fallback substring matching over `ERROR_CATALOG`.
+ * 4. Generic structured wrapper code (e.g. `tx_failed` with no more specific cause).
+ * 5. `UNKNOWN_ERROR` fallback preserving the raw error string.
+ *
+ * @param {unknown} error   Error, string, or RPC response object from the Soroban layer.
+ * @param {object} [context] Optional `{ operation, action }` metadata.
+ * @returns {{
+ *   code: string, category: string, severity: string,
+ *   message: string, nextStep: string, isKnown: boolean, raw: string, operation: string|null,
+ * }}
+ */
+export function mapError(error, context = {}) {
+  const raw = extractRawMessage(error);
+
+  const contractCode = extractContractErrorCode(error, raw);
+  if (contractCode != null && CONTRACT_ERROR_CODES[contractCode]) {
+    const known = CONTRACT_ERROR_CODES[contractCode];
+    return {
+      code: known.code,
+      category: known.category ?? categoryForCode(known.code),
+      severity: known.severity ?? ERROR_SEVERITIES.ERROR,
+      message: known.message,
+      nextStep: known.nextStep,
+      isKnown: true,
+      raw,
+      operation: context.operation ?? null,
+    };
+  }
+
+  const structuredCode = extractRpcResultCode(error, raw);
+  if (structuredCode && !GENERIC_CATALOG_CODES.has(structuredCode)) {
+    const entry = CATALOG_BY_CODE.get(structuredCode);
+    if (entry) return formatCatalogMatch(entry, raw, context);
+  }
+
+  if (raw) {
+    const entry = matchCatalogEntry(normalize(raw));
+    if (entry) return formatCatalogMatch(entry, raw, context);
+  }
+
+  if (structuredCode) {
+    const entry = CATALOG_BY_CODE.get(structuredCode);
+    if (entry) return formatCatalogMatch(entry, raw, context);
+  }
+
+  return buildFallback(raw, context);
 }
 
 /** Convenience wrapper when only the headline copy is needed. */

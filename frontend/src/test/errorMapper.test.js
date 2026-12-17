@@ -1,13 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
+  CONTRACT_ERROR_CODES,
   ERROR_CATEGORIES,
   ERROR_CATALOG,
   extractContractErrorCode,
   extractRawMessage,
+  extractRpcResultCode,
   getErrorMessage,
   getErrorMessageWithNextStep,
   isKnownError,
   mapError,
+  matchCatalogEntry,
   toToastError,
 } from '../lib/errorMapper';
 import { GENERIC_ERROR_MESSAGE } from '../constants/errors';
@@ -239,6 +242,186 @@ describe('Issue #720: raw RPC/contract error messages are translated for end use
         for (const pattern of entry.patterns) {
           expect(pattern).toBe(pattern.toLowerCase());
         }
+      }
+    });
+  });
+
+  describe('Issue #1272: structured codes take precedence over message wording', () => {
+    it('prefers structured contract error fields even when the message text is reworded or generic', () => {
+      const mapped = mapError({
+        contractErrorCode: 8,
+        message: 'Opaque RPC failure: transaction failed',
+      });
+      expect(mapped.code).toBe('INSUFFICIENT_SHARES');
+      expect(mapped.category).toBe(ERROR_CATEGORIES.INSUFFICIENT_SHARES);
+      expect(mapped.isKnown).toBe(true);
+
+      const fromEnumField = mapError({ contractError: 'AssetPaused' });
+      expect(fromEnumField.code).toBe('ASSET_PAUSED');
+      expect(fromEnumField.category).toBe(ERROR_CATEGORIES.PAUSED);
+
+      const fromEnumString = mapError(
+        new Error('Simulation panic: Error::ExceedsMaxPerInvestor (wording changed)'),
+      );
+      expect(fromEnumString.code).toBe('EXCEEDS_MAX_PER_INVESTOR');
+      expect(fromEnumString.category).toBe(ERROR_CATEGORIES.LIMIT);
+    });
+
+    it('maps all 25 multi_asset #[contracterror] codes with explicit non-unknown categories', () => {
+      const ids = Object.keys(CONTRACT_ERROR_CODES).map(Number);
+      expect(ids).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+
+      for (const [id, expected] of Object.entries(CONTRACT_ERROR_CODES)) {
+        const mapped = mapError(new Error(`HostError: Error(Contract, #${id})`));
+        expect(mapped.code, `contract error #${id}`).toBe(expected.code);
+        expect(mapped.isKnown, `contract error #${id}`).toBe(true);
+        expect(mapped.category, `contract error #${id}`).not.toBe(ERROR_CATEGORIES.UNKNOWN);
+        expect(mapped.message, `contract error #${id}`).toBe(expected.message);
+      }
+    });
+
+    it('prefers Horizon/Soroban operation result codes over generic tx_failed wrappers', () => {
+      const horizonError = {
+        message: 'Transaction failed with updated upstream wording',
+        extras: {
+          result_codes: {
+            transaction: 'tx_failed',
+            operations: ['op_success', 'op_underfunded'],
+          },
+        },
+      };
+
+      expect(extractRpcResultCode(horizonError)).toBe('INSUFFICIENT_BALANCE');
+      expect(mapError(horizonError).code).toBe('INSUFFICIENT_BALANCE');
+    });
+
+    it('classifies structured RPC/HTTP/transport error objects even without message text', () => {
+      expect(mapError({ code: 'tx_bad_seq' }).code).toBe('BAD_SEQUENCE');
+      expect(mapError({ resultCode: 'tx_too_late' }).code).toBe('RPC_TIMEOUT');
+      expect(mapError({ status: 429 }).code).toBe('RPC_RATE_LIMITED');
+      expect(mapError({ response: { status: 503 } }).code).toBe('RPC_UNAVAILABLE');
+      expect(mapError({ code: 'ECONNREFUSED' }).code).toBe('RPC_UNREACHABLE');
+      expect(
+        mapError({
+          extras: { result_codes: { transaction: 'tx_bad_auth' } },
+          message: 'Completely reworded node message',
+        }).code,
+      ).toBe('SIGNING_FAILED');
+    });
+
+    it('lets specific domain errors win over generic tx_failed wrappers while preserving bare tx_failed', () => {
+      expect(mapError(new Error('tx_failed: Marketplace is paused')).code).toBe(
+        'MARKETPLACE_PAUSED',
+      );
+      expect(mapError(new Error('tx_failed: op_underfunded')).code).toBe('INSUFFICIENT_BALANCE');
+      expect(mapError({ extras: { result_codes: { transaction: 'tx_failed' } } }).code).toBe(
+        'TRANSACTION_FAILED',
+      );
+    });
+
+    it('does not misclassify arbitrary ledger numbers or IDs containing 429/502/503/504', () => {
+      expect(mapError(new Error('Contract call failed at ledger 4290001')).isKnown).toBe(false);
+      expect(mapError(new Error('Unexpected panic on asset 503')).isKnown).toBe(false);
+      expect(mapError(new Error('Batch 502 aborted unexpectedly')).code).toBe('RPC_TIMEOUT');
+      expect(mapError(new Error('HTTP/1.1 502 Bad Gateway')).code).toBe('RPC_UNAVAILABLE');
+      expect(mapError(new Error('HTTP 429')).code).toBe('RPC_RATE_LIMITED');
+    });
+  });
+
+  describe('Issue #1272: table-driven coverage of every ERROR_CATALOG entry', () => {
+    const CATALOG_SAMPLES = [
+      ['MARKETPLACE_PAUSED', new Error('HostError: Error(Contract, #1, Marketplace is paused)')],
+      ['PURCHASES_PAUSED', new Error('HostError: Purchases are currently paused by admin')],
+      ['TRANSFERS_PAUSED', new Error('HostError: Transfers via allowance are currently paused')],
+      ['SELL_ORDERS_PAUSED', new Error('Simulation failed: Sell orders are currently paused')],
+      ['BUYBACKS_PAUSED', new Error('Contract panic: Buybacks are currently paused')],
+      ['DIVIDENDS_PAUSED', new Error('Contract panic: Dividend distribution is currently paused')],
+      ['CIRCUIT_BREAKER_TRIGGERED', new Error('HostError: Circuit breaker is triggered')],
+      ['REENTRANCY_DETECTED', new Error('HostError: Reentrancy detected in call stack')],
+      [
+        'INSUFFICIENT_AVAILABLE_SHARES',
+        new Error('Simulation error: Not enough shares available for purchase'),
+      ],
+      ['INSUFFICIENT_SHARES', new Error('Simulation error: Insufficient shares to transfer')],
+      ['INSUFFICIENT_BALANCE', new Error('Horizon rejected tx: op_underfunded')],
+      ['NOT_WHITELISTED', new Error('HostError: Address is not whitelisted for this asset')],
+      ['TRANSFER_NOT_ALLOWED', new Error('HostError: Cannot transfer vested shares before unlock')],
+      ['APPROVAL_REQUIRED', new Error('HostError: Transfer requires prior approval from owner')],
+      ['NOT_AUTHORIZED', new Error('Simulation error: Caller is not authorized')],
+      ['VESTING_LOCKED', new Error('HostError: Transfer restricted until timestamp 1790000000')],
+      [
+        'PURCHASE_LIMIT_EXCEEDED',
+        new Error('HostError: Purchase would exceed daily share limit for wallet'),
+      ],
+      ['ORDER_NOT_FOUND', new Error('Simulation error: Order not found in active book')],
+      ['INVALID_AMOUNT', new Error('HostError: Purchase amount must be positive')],
+      ['INVALID_PRICE', new Error('HostError: Price must be positive for fixed-price listing')],
+      ['INVALID_PAYMENT_TOKEN', new Error('HostError: Payment token not accepted by contract')],
+      ['DIVIDEND_NOT_DUE', new Error('HostError: Dividend interval has not elapsed yet')],
+      ['CONTRACT_NOT_INITIALIZED', new Error('HostError: Contract not initialized')],
+      ['ARITHMETIC_ERROR', new Error('HostError: Arithmetic overflow computing payout')],
+      ['USER_REJECTED', new Error('Freighter: User declined access to sign transaction')],
+      ['WALLET_NOT_CONNECTED', new Error('Wallet not connected')],
+      ['SIGNING_FAILED', new Error('Freighter transaction signing failed')],
+      ['RPC_UNREACHABLE', new TypeError('Failed to fetch')],
+      ['RPC_RATE_LIMITED', { status: 429, message: 'Too Many Requests from Soroban RPC' }],
+      ['RPC_UNAVAILABLE', { status: 503, message: '503 Service Unavailable' }],
+      ['RPC_TIMEOUT', new Error('Transaction submitted but result not available (timeout)')],
+      ['BAD_SEQUENCE', { code: 'tx_bad_seq', message: 'Sequence number mismatch' }],
+      ['TRANSACTION_FAILED', { extras: { result_codes: { transaction: 'tx_failed' } } }],
+    ];
+
+    it('includes a real sample for every single ERROR_CATALOG entry', () => {
+      const sampleCodes = new Set(CATALOG_SAMPLES.map(([code]) => code));
+      const catalogCodes = ERROR_CATALOG.map((entry) => entry.code);
+
+      expect(sampleCodes.size).toBe(catalogCodes.length);
+      for (const code of catalogCodes) {
+        expect(sampleCodes.has(code), `missing table-driven sample for ${code}`).toBe(true);
+      }
+    });
+
+    it.each(CATALOG_SAMPLES)('classifies %s accurately', (expectedCode, sampleError) => {
+      const mapped = mapError(sampleError);
+      expect(mapped.code).toBe(expectedCode);
+      expect(mapped.isKnown).toBe(true);
+      expect(mapped.message).toBeTruthy();
+      expect(mapped.nextStep).toBeTruthy();
+    });
+  });
+
+  describe('Issue #1272: overlapping patterns resolve by specificity regardless of catalog order', () => {
+    const reversedCatalog = [...ERROR_CATALOG].reverse();
+
+    it('prefers INSUFFICIENT_AVAILABLE_SHARES over INSUFFICIENT_SHARES even when catalog order is reversed', () => {
+      const normalized = 'not enough shares available for purchase';
+
+      expect(matchCatalogEntry(normalized, ERROR_CATALOG)?.code).toBe(
+        'INSUFFICIENT_AVAILABLE_SHARES',
+      );
+      expect(matchCatalogEntry(normalized, reversedCatalog)?.code).toBe(
+        'INSUFFICIENT_AVAILABLE_SHARES',
+      );
+    });
+
+    it('prefers INVALID_AMOUNT over INVALID_PRICE for "order price must be positive" regardless of order', () => {
+      const normalized = 'order price must be positive';
+
+      expect(matchCatalogEntry(normalized, ERROR_CATALOG)?.code).toBe('INVALID_AMOUNT');
+      expect(matchCatalogEntry(normalized, reversedCatalog)?.code).toBe('INVALID_AMOUNT');
+    });
+
+    it('prefers specific domain errors over generic TRANSACTION_FAILED wrapper text regardless of order', () => {
+      const cases = [
+        ['transaction failed: user rejected', 'USER_REJECTED'],
+        ['transaction failed: not authorized', 'NOT_AUTHORIZED'],
+        ['internal error: wallet not connected', 'WALLET_NOT_CONNECTED'],
+        ['transaction failed: marketplace is paused', 'MARKETPLACE_PAUSED'],
+      ];
+
+      for (const [text, expectedCode] of cases) {
+        expect(matchCatalogEntry(text, ERROR_CATALOG)?.code).toBe(expectedCode);
+        expect(matchCatalogEntry(text, reversedCatalog)?.code).toBe(expectedCode);
       }
     });
   });
