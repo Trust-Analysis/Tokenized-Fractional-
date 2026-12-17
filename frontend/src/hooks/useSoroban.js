@@ -43,16 +43,89 @@ export function useStellarContract() {
   };
 }
 
-const serializeArgs = (args) => {
-  if (!args) return "";
-  return args
-    .map((arg) => {
-      if (arg && typeof arg === "object" && typeof arg.toXDR === "function") {
-        try { return arg.toXDR("base64"); } catch { return String(arg); }
-      }
-      try { return JSON.stringify(arg); } catch { return String(arg); }
-    })
-    .join(",");
+const isPlainObject = (value) => {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+const normalizeArg = (value, ancestors) => {
+  if (value === null) return ['null'];
+  if (value === undefined) return ['undefined'];
+
+  const valueType = typeof value;
+  if (valueType === 'boolean' || valueType === 'string') {
+    return [valueType, value];
+  }
+  if (valueType === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError(`Unsupported non-finite Soroban argument number: ${String(value)}`);
+    }
+    return ['number', value === 0 ? 0 : value];
+  }
+  if (valueType === 'bigint') {
+    return ['bigint', value.toString()];
+  }
+  if (valueType !== 'object') {
+    throw new TypeError(`Unsupported Soroban argument type: ${valueType}`);
+  }
+
+  if (typeof value.toXDR === 'function') {
+    let encoded;
+    try {
+      encoded = value.toXDR('base64');
+    } catch (err) {
+      throw new TypeError(`Failed to serialize Soroban XDR argument: ${err?.message || err}`);
+    }
+    if (typeof encoded !== 'string' || encoded.length === 0) {
+      throw new TypeError('Failed to serialize Soroban XDR argument: toXDR returned empty output');
+    }
+    return ['scval', encoded];
+  }
+
+  if (value instanceof Uint8Array) {
+    return ['bytes', Array.from(value)];
+  }
+
+  if (ancestors.has(value)) {
+    throw new TypeError('Cannot serialize circular Soroban argument');
+  }
+
+  if (Array.isArray(value)) {
+    ancestors.add(value);
+    try {
+      return ['array', value.map((item) => normalizeArg(item, ancestors))];
+    } finally {
+      ancestors.delete(value);
+    }
+  }
+
+  if (!isPlainObject(value)) {
+    const tag = value.constructor?.name || Object.prototype.toString.call(value);
+    throw new TypeError(`Unsupported Soroban argument object: ${tag}`);
+  }
+
+  if (Object.getOwnPropertySymbols(value).length > 0) {
+    throw new TypeError('Unsupported symbol property key in Soroban argument');
+  }
+
+  ancestors.add(value);
+  try {
+    const entries = Object.keys(value)
+      .sort()
+      .map((key) => [key, normalizeArg(value[key], ancestors)]);
+    return ['object', entries];
+  } finally {
+    ancestors.delete(value);
+  }
+};
+
+export const serializeArgs = (args) => {
+  if (args == null) return '';
+  if (!Array.isArray(args)) {
+    throw new TypeError(`Expected Soroban arguments to be an array, received ${typeof args}`);
+  }
+  const ancestors = new Set();
+  return JSON.stringify(args.map((arg) => normalizeArg(arg, ancestors)));
 };
 
 const withRetry = async (operationFn, operationName) => {
