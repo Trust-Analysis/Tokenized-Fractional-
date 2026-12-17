@@ -61,11 +61,32 @@ export interface RwaApiClientOptions {
   headers?: HeadersInit;
 }
 
+export interface ApiErrorOptions {
+  headers?: HeadersInit;
+  requestId?: string;
+  retryAfter?: number;
+}
+
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const retryAt = Date.parse(trimmed);
+  if (Number.isNaN(retryAt)) return undefined;
+  return Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body: unknown;
+  /** Response headers from the failed request (empty when none were supplied). */
+  readonly headers: Headers;
+  /** Value of the `X-Request-ID` response header, for support correlation. */
+  readonly requestId?: string;
+  /** `Retry-After` in seconds, parsed from either seconds or an HTTP date. */
+  readonly retryAfter?: number;
 
-  constructor(status: number, body: unknown) {
+  constructor(status: number, body: unknown, options: ApiErrorOptions = {}) {
     const message = typeof body === 'object' && body !== null && 'error' in body
       ? String((body as { error: unknown }).error)
       : `API request failed with status ${status}`;
@@ -73,6 +94,9 @@ export class ApiError extends Error {
     this.name = 'ApiError';
     this.status = status;
     this.body = body;
+    this.headers = new Headers(options.headers);
+    this.requestId = options.requestId ?? this.headers.get('x-request-id') ?? undefined;
+    this.retryAfter = options.retryAfter ?? parseRetryAfter(this.headers.get('retry-after'));
   }
 }
 
@@ -119,8 +143,24 @@ export class RwaApiClient {
         ...(this.apiKey ? { 'x-api-key': this.apiKey } : {}),
       },
     });
-    const body = await response.json().catch(() => null);
-    if (!response.ok) throw new ApiError(response.status, body);
+    let body: unknown = null;
+    if (typeof response.text === 'function') {
+      const rawText = await response.text();
+      if (rawText.length > 0) {
+        try {
+          body = JSON.parse(rawText);
+        } catch {
+          // Keep the raw text (HTML, plain text from nginx, etc.) instead of null.
+          body = rawText;
+        }
+      }
+    } else {
+      // Minimal Response-shaped mocks used by older integrations only expose json().
+      body = await response.json().catch(() => null);
+    }
+    if (!response.ok) {
+      throw new ApiError(response.status, body, { headers: response.headers });
+    }
     return body as T;
   }
 
