@@ -77,13 +77,14 @@ vi.mock('../store/useWalletStore', () => {
   return { useWalletStore };
 });
 
+let useSorobanRead;
 let useSorobanWrite;
 
 beforeAll(async () => {
   // Read at module load time, so it must be set before the dynamic import.
   vi.stubEnv('VITE_CONTRACT_ID', hoisted.CONTRACT_ID);
   vi.stubEnv('VITE_MOCK_WALLET', 'false');
-  ({ useSorobanWrite } = await import('../hooks/useSoroban.js'));
+  ({ useSorobanRead, useSorobanWrite } = await import('../hooks/useSoroban.js'));
 });
 
 beforeEach(() => {
@@ -143,5 +144,33 @@ describe('useSorobanWrite — Soroban RPC / Freighter boundary (#718)', () => {
 
     expect(response.hash).toMatch(/^mock_tx_hash_/);
     expect(hoisted.signTransaction).not.toHaveBeenCalled();
+  });
+});
+
+describe('useSorobanRead — deterministic argument serialization (#1268)', () => {
+  it('re-simulates when BigInt-containing object arguments change instead of colliding', async () => {
+    const server = hoisted.servers[0];
+    const { rerender } = renderHook(({ args }) => useSorobanRead('get_shares', args), {
+      initialProps: { args: [{ amount: 100n, account: 'GAAA' }] },
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(server.simulateTransaction).toHaveBeenCalledTimes(1);
+
+    // Same logical object with reordered keys must produce the same cache key (no extra fetch)
+    rerender({ args: [{ account: 'GAAA', amount: 100n }] });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(server.simulateTransaction).toHaveBeenCalledTimes(1);
+
+    // Distinct BigInt value must produce a new cache key and trigger a fresh simulation
+    rerender({ args: [{ amount: 200n, account: 'GAAA' }] });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(server.simulateTransaction).toHaveBeenCalledTimes(2);
   });
 });
