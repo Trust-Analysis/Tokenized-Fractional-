@@ -3,6 +3,7 @@ import Badge from '../Badge/Badge';
 import Button from '../Button/Button';
 import Input from '../Input/Input';
 import { formatOrderTimestamp, getSafeLocale } from '../../utils/i18nFormatters';
+import { formatCsvTextCell } from '../../utils/csvSafety';
 import styles from './TransactionHistoryDashboard.module.css';
 
 // ---------------------------------------------------------------------------
@@ -142,7 +143,11 @@ function exportCSV(transactions) {
   ]);
   const csvContent = [headers, ...rows]
     .map((row) =>
-      row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(',')
+      row
+        .map((cell) =>
+          typeof cell === 'number' ? cell : formatCsvTextCell(cell),
+        )
+        .join(','),
     )
     .join('\n');
 

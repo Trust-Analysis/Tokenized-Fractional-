@@ -2,6 +2,8 @@
  * CSV Export Utility for Transaction History
  * Handles filtering by date range and triggering browser CSV download.
  */
+import { formatCsvCell, formatCsvTextCell } from './csvSafety';
+
 export function exportTransactionsToCSV(transactions, dateRange = null) {
   if (!transactions || transactions.length === 0) {
     alert('No transaction history available to export.');
@@ -41,13 +43,13 @@ export function exportTransactionsToCSV(transactions, dateRange = null) {
     const hash = tx.hash || tx.transactionHash || tx.tx_hash || 'N/A';
 
     return [
-      `"${new Date(txDate).toLocaleString()}"`,
-      `"${String(assetName).replace(/"/g, '""')}"`,
-      `"${action.toUpperCase()}"`,
-      shares,
-      pricePerShare,
-      total,
-      `"${String(hash).replace(/"/g, '""')}"`
+      formatCsvTextCell(new Date(txDate).toLocaleString()),
+      formatCsvTextCell(assetName),
+      formatCsvTextCell(action.toUpperCase()),
+      formatCsvCell(shares),
+      formatCsvCell(pricePerShare),
+      formatCsvCell(total),
+      formatCsvTextCell(hash),
     ];
   });
 
