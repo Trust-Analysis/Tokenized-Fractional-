@@ -1,4 +1,5 @@
 import html2canvas from 'html2canvas';
+import { formatCsvCell } from './csvSafety';
 
 /**
  * Price-history export helpers (Issue #1045).
@@ -10,8 +11,7 @@ import html2canvas from 'html2canvas';
 const CSV_HEADER = ['Date', 'Price', 'Volume', 'Change', 'Change (%)'];
 
 function csvCell(value) {
-  const text = value == null ? '' : String(value);
-  return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  return formatCsvCell(value);
 }
 
 /**

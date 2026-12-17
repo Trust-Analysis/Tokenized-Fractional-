@@ -20,6 +20,7 @@
  */
 
 import { readJson, writeJson, removeItem } from '../lib/storage';
+import { formatCsvCell, formatCsvTextCell } from '../utils/csvSafety';
 
 /**
  * Helper to get wallet-specific localStorage key (#277)
@@ -319,12 +320,12 @@ export const useFavoritesStore = createStoreImpl((set, get) => ({
     if (format === 'csv') {
       const headers = ['ContractId', 'Title', 'Location', 'AssetType', 'PricePerShare', 'AvailableShares'];
       const rows = favorites.map((f) => [
-        `"${f.contractId || f.id || ''}"`,
-        `"${(f.title || '').replace(/"/g, '""')}"`,
-        `"${(f.location || '').replace(/"/g, '""')}"`,
-        `"${f.assetType || ''}"`,
-        f.pricePerShare || 0,
-        f.availableShares || 0,
+        formatCsvTextCell(f.contractId || f.id || ''),
+        formatCsvTextCell(f.title || ''),
+        formatCsvTextCell(f.location || ''),
+        formatCsvTextCell(f.assetType || ''),
+        formatCsvCell(f.pricePerShare || 0),
+        formatCsvCell(f.availableShares || 0),
       ]);
       return [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
     }
