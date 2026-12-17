@@ -59,13 +59,22 @@ export function createWebhookRoutes(webhookService, logger, adminAuthMiddleware)
     if (!webhook) {
       return res.status(404).json({ error: 'Webhook not found' });
     }
-    res.json(webhook);
+    res.json(webhookService.toPublicWebhook(webhook));
   });
 
   router.patch('/:id', authGuard, (req, res) => {
     try {
       const updated = webhookService.updateWebhook(req.params.id, req.body);
-      res.json(updated);
+      res.json(webhookService.toPublicWebhook(updated));
+    } catch (err) {
+      res.status(err.message === 'Webhook not found' ? 404 : 400).json({ error: err.message });
+    }
+  });
+
+  router.post('/:id/rotate-secret', authGuard, (req, res) => {
+    try {
+      const rotated = webhookService.rotateSecret(req.params.id);
+      res.json(rotated);
     } catch (err) {
       res.status(err.message === 'Webhook not found' ? 404 : 400).json({ error: err.message });
     }
