@@ -28,7 +28,25 @@ const history = await api.getPriceHistory(contractId, {
 });
 ```
 
-`baseUrl` may be the service root or an existing `/api/v1` URL. API errors are thrown as `ApiError` with `status` and parsed `body` fields.
+`baseUrl` may be the service root or an existing `/api/v1` URL. API errors are thrown as `ApiError` with the following fields:
+
+- `status`: HTTP status code.
+- `body`: parsed JSON when the response is JSON, the raw response text when the body is not JSON (for example HTML from a proxy or `text/plain` from nginx), or `null` for an empty body.
+- `headers`: the response `Headers` object.
+- `requestId`: value of the `X-Request-ID` response header, for support correlation.
+- `retryAfter`: `Retry-After` in seconds, parsed from either a number of seconds or an HTTP date.
+
+```ts
+import { ApiError } from '@trust-analysis/tokenized-fractional-sdk';
+
+try {
+  await api.listAssets();
+} catch (err) {
+  if (err instanceof ApiError) {
+    console.error(err.status, err.requestId, err.retryAfter, err.body);
+  }
+}
+```
 
 ## Version compatibility
 
