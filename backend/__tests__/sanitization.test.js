@@ -15,6 +15,7 @@
 import { sanitizationService } from '../src/services/sanitizationService.js';
 import { requireSanitization } from '../src/middleware/sanitizationMiddleware.js';
 import { resolvers } from '../services/users/resolvers.js';
+import { encodeHtml } from '../src/utils/outputEncoding.js';
 
 const { updateUserProfile } = resolvers.Mutation;
 
@@ -126,10 +127,15 @@ describe('SanitizationService — payload deep-sanitization', () => {
   });
 });
 
-describe('SanitizationService — plain-text escaping', () => {
-  test('escapes special characters in plain-text fields', () => {
-    expect(sanitizationService.sanitizeString('<script>alert(1)</script>')).not.toContain('<script');
-    expect(sanitizationService.sanitizeString('"><img src=x onerror=alert(1)>')).not.toMatch(/onerror/i);
+describe('SanitizationService — plain-text normalisation (issue #1256)', () => {
+  test('stores plain text raw; HTML encoding happens on output', () => {
+    const raw = '"><img src=x onerror=alert(1)>';
+    const stored = sanitizationService.sanitizeString(raw);
+    // Not pre-escaped on input...
+    expect(stored).toBe(raw);
+    // ...and inert once encoded for an HTML context.
+    expect(encodeHtml(stored)).not.toMatch(/<img/i);
+    expect(encodeHtml(stored)).toBe('&quot;&gt;&lt;img src=x onerror=alert(1)&gt;');
   });
 
   test('truncates over-long input to the configured maximum', () => {
@@ -188,13 +194,20 @@ describe('updateUserProfile — stored XSS prevention on profile persistence', (
     expect(result.profile.bio).toContain('Safe bio');
   });
 
-  test('escapes markup in display name before persisting', () => {
+  test('stores a plain-text display name raw and encodes it on HTML output', () => {
     const result = updateUserProfile(null, {
       userId,
-      input: { displayName: '<img src=x onerror=alert(1)>' },
+      input: { displayName: 'Smith & Sons <Ltd>' },
     }, {});
-    expect(result.profile.displayName).not.toMatch(/<img/i);
-    expect(result.profile.displayName).not.toMatch(/onerror/i);
+    // Issue #1256: no `&amp;` on input, so no `&amp;amp;` after a re-save.
+    expect(result.profile.displayName).toBe('Smith & Sons <Ltd>');
+    expect(encodeHtml(result.profile.displayName)).toBe('Smith &amp; Sons &lt;Ltd&gt;');
+
+    const resaved = updateUserProfile(null, {
+      userId,
+      input: { displayName: result.profile.displayName },
+    }, {});
+    expect(resaved.profile.displayName).toBe('Smith & Sons <Ltd>');
   });
 
   test('throws for unknown users without persisting anything', () => {

@@ -16,6 +16,7 @@ import {
   buildSearchIndex, scoreSearch, syncSearchIndex,
 } from '../services/dataService.js';
 import { fireWebhooks } from '../services/webhookService.js';
+import { encodeCsvField } from '../utils/outputEncoding.js';
 import { cacheGet, cacheSet, cacheDel } from '../../cache.js';
 import {
   uploadToIPFS,
@@ -123,8 +124,9 @@ v1.get('/rwa/export', adminAuth, (req, res) => {
 
   if (format === 'csv') {
     const cols = ['contractId', 'id', 'title', 'location', 'description', 'assetType', 'imageUrl', 'totalValuation', 'createdAt', 'updatedAt'];
-    const escape = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [cols.join(','), ...assets.map(a => cols.map(c => escape(a[c])).join(','))];
+    // Values are stored as raw text (issue #1256); encode for the CSV context
+    // here: RFC 4180 quoting plus a formula-injection guard.
+    const rows = [cols.join(','), ...assets.map(a => cols.map(c => encodeCsvField(a[c])).join(','))];
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     return res.send(rows.join('\r\n'));
   }
