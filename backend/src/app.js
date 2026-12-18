@@ -61,7 +61,7 @@ import { createSecurityHeadersMiddleware } from './middleware/securityHeaders.js
 import { requireSanitization } from './middleware/sanitizationMiddleware.js';
 import { v1 } from './routes/rwa.js';
 import { swaggerSpec } from '../docs.js';
-import { initDatabase, getDatabase } from './services/database.js';
+import { initDatabase, getDatabase, checkDatabaseHealth } from './services/database.js';
 import { getSqlInjectionGuard, getSqlInjectionBlockPolicy, sqlInjectionGuardMiddleware, createSqlInjectionGuardRoutes } from './services/sqlInjectionGuard.js';
 import { createApiKeyService } from './services/apiKeyService.js';
 import { createApiKeysRouter } from './routes/apiKeys.js';
@@ -304,7 +304,7 @@ app.use(requestLogger);
 app.use(
   pinoHttp({
     logger,
-    autoLogging: { ignore: (req) => req.url === '/health' },
+    autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/ready' },
     genReqId: (req) => req.requestId,
     customProps: (req) => ({ requestId: req.requestId }),
   }),
@@ -415,6 +415,53 @@ app.get('/health', async (_req, res) => {
     timestamp: new Date().toISOString(),
     service: { name: SERVICE_NAME, deploymentColor: DEPLOYMENT_COLOR, buildId: BUILD_ID },
     dependencies: deps,
+  });
+});
+
+/**
+ * Ping the configured Redis. Resolves to { status: 'ok' | 'error' | 'not_configured' }.
+ */
+async function pingRedisDependency() {
+  const redisUrl = process.env.REDIS_URL || null;
+  if (!redisUrl) return { status: 'not_configured' };
+  let pingClient = null;
+  try {
+    const Redis = (await import('ioredis')).default;
+    pingClient = new Redis(redisUrl, {
+      lazyConnect: true,
+      connectTimeout: 2000,
+      maxRetriesPerRequest: 0,
+    });
+    await pingClient.connect();
+    await pingClient.ping();
+    return { status: 'ok' };
+  } catch {
+    return { status: 'error', message: 'Redis configured but unreachable' };
+  } finally {
+    if (pingClient) pingClient.disconnect();
+  }
+}
+
+// Readiness gate (issue #1252). Unlike /health (liveness), /ready fails until
+// every hard dependency answers: the database must accept a query and, when
+// REDIS_URL is set, Redis must answer PING. blue-green-deploy.sh polls this on
+// the candidate color before it runs smoke checks and switches traffic.
+app.get('/ready', async (_req, res) => {
+  const [database, redis] = await Promise.all([
+    checkDatabaseHealth().then((r) =>
+      r.healthy
+        ? { status: 'ok', latencyMs: r.latencyMs }
+        : { status: 'error', message: r.error || r.status },
+    ),
+    pingRedisDependency(),
+  ]);
+
+  const ready = database.status === 'ok' && redis.status !== 'error';
+  res.status(ready ? 200 : 503).json({
+    status: ready ? 'ready' : 'not_ready',
+    timestamp: new Date().toISOString(),
+    service: { name: SERVICE_NAME, deploymentColor: DEPLOYMENT_COLOR, buildId: BUILD_ID },
+    dependencies: { database, redis },
   });
 });
 
