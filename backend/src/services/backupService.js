@@ -13,6 +13,20 @@ import path from 'path';
 import crypto from 'crypto';
 import { getDatabase } from './database.js';
 import logger from './logger.js';
+import { reportBackgroundFailure } from '../utils/backgroundTask.js';
+
+/**
+ * Delete a file, treating "already gone" as success. Any other failure (EACCES,
+ * EBUSY...) leaves an orphaned backup on disk, so it is logged and counted.
+ */
+async function removeFileQuietly(filePath, task) {
+  try {
+    await fs.unlink(filePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return;
+    reportBackgroundFailure(task, error, { log: logger, context: { filePath } });
+  }
+}
 
 const BACKUP_DIR = process.env.BACKUP_DIR || './backups';
 const RETENTION_DAYS = parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 30;
@@ -195,8 +209,8 @@ export async function cleanupOldBackups() {
 
       if (backupDate < cutoffDate) {
         // Delete backup and manifest
-        await fs.unlink(manifest.path).catch(() => {});
-        await fs.unlink(manifestPath).catch(() => {});
+        await removeFileQuietly(manifest.path, 'backup.retention.delete');
+        await removeFileQuietly(manifestPath, 'backup.retention.delete');
         deletedCount++;
       }
     }
@@ -255,8 +269,8 @@ export async function runBackupVerificationTest() {
     const hasValidStructure = backupData && backupData.tables && backupData.data;
 
     // Cleanup test backup
-    await fs.unlink(backupPath).catch(() => {});
-    await fs.unlink(backup.manifestPath).catch(() => {});
+    await removeFileQuietly(backupPath, 'backup.verify.cleanup');
+    await removeFileQuietly(backup.manifestPath, 'backup.verify.cleanup');
 
     return {
       success: verification.valid && hasValidStructure,

@@ -3,11 +3,23 @@
 
 import Redis from 'ioredis';
 import { readFileSync } from 'fs';
+import { reportBackgroundFailure } from './src/utils/backgroundTask.js';
 
 const REDIS_URL = process.env.REDIS_URL || 'redis://localhost:6379';
 export const CACHE_TTL = parseInt(process.env.CACHE_TTL_SECONDS) || 60;
 
 let client = null;
+
+/**
+ * The cache is an optimisation: every helper falls back (miss / no-op) when
+ * Redis is unavailable, so callers never fail because of it. Failures are
+ * still counted on every call and logged at most once a minute per operation
+ * (issue #1261), so an outage is visible without flooding the logs.
+ */
+const CACHE_LOG_THROTTLE_MS = 60_000;
+function reportCacheError(op, error, context) {
+  reportBackgroundFailure(`cache.${op}`, error, { throttleMs: CACHE_LOG_THROTTLE_MS, context });
+}
 
 /**
  * Build ioredis TLS options from environment variables.
@@ -54,8 +66,10 @@ function connect() {
     connectTimeout: 2000,
     ...(tlsOptions && { tls: tlsOptions }),
   });
-  c.on('error', () => {}); // suppress unhandled error events
-  c.connect().catch(() => {});
+  // ioredis emits 'error' on every failed reconnect; without a listener the
+  // process would crash. Report (throttled) instead of discarding.
+  c.on('error', (error) => reportCacheError('connection', error));
+  c.connect().catch((error) => reportCacheError('connect', error));
   return c;
 }
 
@@ -74,7 +88,8 @@ export async function cacheGet(key) {
   try {
     const val = await client.get(key);
     return val ? JSON.parse(val) : null;
-  } catch {
+  } catch (error) {
+    reportCacheError('get', error);
     return null;
   }
 }
@@ -83,8 +98,8 @@ export async function cacheSet(key, value) {
   if (!client) return;
   try {
     await client.set(key, JSON.stringify(value), 'EX', CACHE_TTL);
-  } catch {
-    // silent fallback
+  } catch (error) {
+    reportCacheError('set', error);
   }
 }
 
@@ -92,8 +107,9 @@ export async function cacheDel(...keys) {
   if (!client) return;
   try {
     await client.del(...keys);
-  } catch {
-    // silent fallback
+  } catch (error) {
+    // A failed invalidation can serve stale data until CACHE_TTL expires.
+    reportCacheError('invalidate', error, { keys: keys.length });
   }
 }
 
@@ -106,7 +122,8 @@ export async function cacheDelPrefix(prefix) {
       cursor = nextCursor;
       if (keys.length > 0) await client.del(...keys);
     } while (cursor !== '0');
-  } catch {
+  } catch (error) {
     // Cache invalidation must not prevent the underlying database write.
+    reportCacheError('invalidatePrefix', error, { prefix });
   }
 }

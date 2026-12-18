@@ -317,7 +317,10 @@ export async function closeReadReplicas() {
   for (const replica of replicas) {
     try {
       await replica.db.destroy();
-    } catch (e) { /* ignore */ }
+    } catch {
+      // Shutdown path: the pool is discarded right after this loop, and a
+      // close error cannot be acted on. Keep closing the remaining replicas.
+    }
   }
   replicas = [];
 

@@ -1,4 +1,5 @@
 import { createHash } from 'crypto';
+import { onBackgroundError, reportBackgroundFailure } from '../utils/backgroundTask.js';
 
 export class BillingService {
   constructor(options = {}) {
@@ -92,7 +93,10 @@ export class BillingService {
 
     const pct = Math.round((sub.requestsUsed / sub.requestsIncluded) * 100);
     if (sub.notifyAtPercent.includes(pct)) {
-      this._sendUsageNotification(sub, pct).catch(() => {});
+      this._sendUsageNotification(sub, pct).catch(onBackgroundError('billing.usageNotification', {
+        log: this.logger,
+        context: { usagePercent: pct },
+      }));
     }
 
     return { overage, usagePercent: pct, overageCharges: sub.overageCharges };
@@ -164,8 +168,14 @@ export class BillingService {
     if (this.stripe && sub.stripeSubscriptionId) {
       try {
         await this.stripe.subscriptions.cancel(sub.stripeSubscriptionId);
-      } catch {
-        // silent
+      } catch (error) {
+        // The local record is already cancelled; if Stripe did not cancel too,
+        // the customer keeps being billed. Surface it for reconciliation.
+        reportBackgroundFailure('billing.stripeCancel', error, {
+          log: this.logger,
+          level: 'error',
+          context: { stripeSubscriptionId: sub.stripeSubscriptionId },
+        });
       }
     }
 

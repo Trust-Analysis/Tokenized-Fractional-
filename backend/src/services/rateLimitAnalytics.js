@@ -1,3 +1,5 @@
+import { reportBackgroundFailure } from '../utils/backgroundTask.js';
+
 export class RateLimitAnalytics {
   constructor(options = {}) {
     this.logger = options.logger || console;
@@ -95,8 +97,8 @@ export class RateLimitAnalytics {
 
   async _flush() {
     if (this.db && this.requestLog.length > 0) {
+      const batch = this.requestLog.splice(0, 100);
       try {
-        const batch = this.requestLog.splice(0, 100);
         await this.db('rate_limit_requests').insert(
           batch.map(r => ({
             api_key_hash: r.apiKey,
@@ -106,9 +108,14 @@ export class RateLimitAnalytics {
             tier: r.tier,
             timestamp: r.timestamp,
           }))
-        ).catch(() => {});
-      } catch {
-        // silent
+        );
+      } catch (error) {
+        // Analytics are best-effort and must not affect rate limiting, but the
+        // dropped batch is reported so gaps in the data are explainable.
+        reportBackgroundFailure('rateLimitAnalytics.flush', error, {
+          log: this.logger,
+          context: { droppedRows: batch.length },
+        });
       }
     }
   }

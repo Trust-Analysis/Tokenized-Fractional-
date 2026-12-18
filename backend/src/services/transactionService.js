@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'crypto';
 import { recordPurchaseMetric } from './metricsService.js';
+import { reportBackgroundFailure } from '../utils/backgroundTask.js';
 
 /**
  * Transaction Service
@@ -48,10 +49,23 @@ export class TransactionService {
         const Redis = (await import('ioredis')).default;
         if (REDIS_URL && !this._redisClient) {
           this._redisClient = new Redis(REDIS_URL, { lazyConnect: true });
-          await this._redisClient.connect().catch(() => {});
+          try {
+            await this._redisClient.connect();
+          } catch (connectError) {
+            // Redis is only a fast-path duplicate filter; the ON CONFLICT DO
+            // NOTHING insert below is the real idempotency guarantee, so the
+            // purchase proceeds. Drop the client so the next call retries.
+            reportBackgroundFailure('transaction.redisConnect', connectError, { log: this.logger });
+            this._redisClient.disconnect();
+            this._redisClient = null;
+          }
         }
         redisCache = this._redisClient;
-      } catch(e) {}
+      } catch (setupError) {
+        // Same fallback as above when ioredis or the config cannot be loaded.
+        reportBackgroundFailure('transaction.redisSetup', setupError, { log: this.logger });
+        redisCache = null;
+      }
 
       if (redisCache && data.blockchainHash) {
          const cacheKey = `processed_tx:${data.blockchainHash}:${eventIndex}`;
