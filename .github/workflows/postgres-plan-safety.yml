@@ -1,0 +1,31 @@
+name: PostgreSQL Plan Safety
+
+on:
+  pull_request:
+    paths:
+      - "terraform/postgres/**"
+      - "scripts/check-postgres-plan.mjs"
+      - "tests/test_issue_796_iac_postgres.py"
+      - ".github/workflows/postgres-plan-safety.yml"
+  push:
+    branches: [main, dev]
+    paths:
+      - "terraform/postgres/**"
+      - "scripts/check-postgres-plan.mjs"
+      - "tests/test_issue_796_iac_postgres.py"
+      - ".github/workflows/postgres-plan-safety.yml"
+
+jobs:
+  plan-safety:
+    name: Guard the primary database plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Check database lifecycle and plan destroy guard
+        run: python -m unittest discover -s tests -p test_issue_796_iac_postgres.py -v

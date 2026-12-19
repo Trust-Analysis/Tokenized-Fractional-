@@ -13,6 +13,8 @@ credentials, sensitive outputs, pinned version) rather than running Terraform.
 """
 
 import re
+import json
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -21,8 +23,10 @@ MODULE = REPO_ROOT / "terraform" / "postgres"
 MAIN = MODULE / "main.tf"
 VARIABLES = MODULE / "variables.tf"
 OUTPUTS = MODULE / "outputs.tf"
-TFVARS = MODULE / "terraform.tfvars.example"
+DEV_TFVARS = MODULE / "terraform.dev.tfvars.example"
+PROD_TFVARS = MODULE / "terraform.prod.tfvars.example"
 MODULE_README = MODULE / "README.md"
+PLAN_CHECK = REPO_ROOT / "scripts" / "check-postgres-plan.mjs"
 DOC = REPO_ROOT / "docs" / "infrastructure.md"
 README = REPO_ROOT / "README.md"
 RENDER = REPO_ROOT / "render.yaml"
@@ -40,7 +44,7 @@ class TestTerraformModule(unittest.TestCase):
         cls.outputs = _read(OUTPUTS)
 
     def test_module_files_exist(self):
-        for path in (MAIN, VARIABLES, OUTPUTS, TFVARS, MODULE_README):
+        for path in (MAIN, VARIABLES, OUTPUTS, DEV_TFVARS, PROD_TFVARS, MODULE_README):
             self.assertTrue(path.is_file(), f"{path.relative_to(REPO_ROOT)} is missing")
 
     def test_uses_the_official_render_provider(self):
@@ -59,7 +63,7 @@ class TestTerraformModule(unittest.TestCase):
 
     def test_does_not_commit_credentials(self):
         """A literal API key in the repo is the one mistake that cannot be undone."""
-        for text in (self.main, self.variables, _read(TFVARS)):
+        for text in (self.main, self.variables, _read(DEV_TFVARS), _read(PROD_TFVARS)):
             self.assertNotRegex(
                 text,
                 r"api_key\s*=\s*\"[^\"]+\"",
@@ -75,9 +79,49 @@ class TestTerraformModule(unittest.TestCase):
         for name in ["plan", "region", "postgres_version", "high_availability"]:
             self.assertRegex(self.variables, rf'variable\s+"{name}"')
 
-    def test_defaults_are_safe_for_development_not_production_silence(self):
-        """The plan default must be explicitly the cheap one so prod overrides it."""
-        self.assertRegex(self.variables, r'variable\s+"plan"[\s\S]*?default\s*=\s*"basic')
+    def test_plan_and_ha_must_be_explicit_for_each_environment(self):
+        for variable in ("plan", "high_availability"):
+            block = re.search(
+                rf'variable\s+"{variable}"\s*\{{([\s\S]*?)\n\}}',
+                self.variables,
+            )
+            self.assertIsNotNone(block, f"{variable} variable is missing")
+            self.assertNotRegex(block.group(1), r"\bdefault\s*=")
+        self.assertIn('plan              = "basic_256mb"', _read(DEV_TFVARS))
+        self.assertIn("high_availability = false", _read(DEV_TFVARS))
+        self.assertIn('plan              = "pro_4gb"', _read(PROD_TFVARS))
+        self.assertIn("high_availability = true", _read(PROD_TFVARS))
+
+    def test_primary_database_prevents_destroy(self):
+        self.assertRegex(
+            self.main,
+            r'resource\s+"render_postgres"\s+"primary"\s*\{[\s\S]*?'
+            r'lifecycle\s*\{\s*prevent_destroy\s*=\s*true',
+        )
+
+    def test_plan_check_rejects_database_destroy_and_allows_update(self):
+        def check(actions):
+            plan = {
+                "resource_changes": [
+                    {
+                        "address": "render_postgres.primary",
+                        "change": {"actions": actions},
+                    }
+                ]
+            }
+            return subprocess.run(
+                ["node", str(PLAN_CHECK)],
+                input=json.dumps(plan),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        self.assertEqual(check(["update"]).returncode, 0)
+        destroyed = check(["delete", "create"])
+        self.assertEqual(destroyed.returncode, 1)
+        self.assertIn("would destroy render_postgres.primary", destroyed.stderr)
+        self.assertEqual(check(["create"]).returncode, 0)
 
     def test_connection_details_are_marked_sensitive(self):
         self.assertRegex(self.outputs, r'output\s+"connection_info"')
@@ -90,6 +134,13 @@ class TestTerraformModule(unittest.TestCase):
     def test_exposes_the_id_for_importing_an_existing_instance(self):
         self.assertRegex(self.outputs, r'output\s+"postgres_id"')
         self.assertIn("import", _read(MODULE_README).lower())
+
+    def test_documents_backup_recovery_and_destroy_safeguards(self):
+        readme = _read(MODULE_README)
+        self.assertIn("postgresql-backups", readme)
+        self.assertIn("24 hours", readme)
+        self.assertIn("prevent_destroy", readme)
+        self.assertIn("restore drill", readme.lower())
 
 
 class TestInfrastructureInventory(unittest.TestCase):

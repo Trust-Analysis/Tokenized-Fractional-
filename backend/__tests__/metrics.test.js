@@ -188,7 +188,7 @@ describe('Prometheus Metrics Observability & Production Authentication', () => {
       expect(res.body).toEqual({
         status: 401,
         error: 'Unauthorized',
-        message: 'Authentication required to access /metrics in production',
+        message: 'Authentication required to access /metrics',
         code: 'METRICS_AUTHENTICATION_REQUIRED',
       });
     });
@@ -274,7 +274,6 @@ describe('Prometheus Metrics Observability & Production Authentication', () => {
     test('bypasses authentication when METRICS_AUTH_DISABLED is true', async () => {
       const bypassApp = express();
       const bypassAuth = createMetricsAuthMiddleware({
-        authRequired: true,
         env: {
           METRICS_AUTH_DISABLED: 'true',
         },
@@ -285,11 +284,25 @@ describe('Prometheus Metrics Observability & Production Authentication', () => {
       expect(res.status).toBe(200);
     });
 
-    test('allows unauthenticated access in non-production by default', async () => {
+    test('requires authentication in non-production by default', async () => {
       const devApp = express();
       const devAuth = createMetricsAuthMiddleware({
         env: {
           NODE_ENV: 'development',
+        },
+      });
+      devApp.get('/metrics', devAuth, metricsHandler);
+
+      const res = await request(devApp).get('/metrics');
+      expect(res.status).toBe(401);
+    });
+
+    test('allows explicit auth bypass for isolated non-production deployments', async () => {
+      const devApp = express();
+      const devAuth = createMetricsAuthMiddleware({
+        env: {
+          NODE_ENV: 'development',
+          METRICS_AUTH_DISABLED: 'true',
         },
       });
       devApp.get('/metrics', devAuth, metricsHandler);

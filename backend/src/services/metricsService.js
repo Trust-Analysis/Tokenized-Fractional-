@@ -506,16 +506,22 @@ export function createMetricsAuthMiddleware(options = {}) {
     const env = options.env || process.env;
     const apiKeyService = options.apiKeyService || configuredApiKeyService;
 
-    // Allow explicit bypass if configured
-    if (env.METRICS_AUTH_DISABLED === 'true') {
+    // Allow a bypass only when explicitly configured and not overridden by
+    // an enforced-auth setting on this middleware instance.
+    if (
+      env.METRICS_AUTH_DISABLED === 'true' &&
+      env.METRICS_AUTH_REQUIRED !== 'true' &&
+      options.authRequired !== true
+    ) {
       return next();
     }
 
-    // Enforce authentication in production or when explicitly configured
+    // Metrics contain operational and business data; protect them by default
+    // in every environment unless an explicitly isolated deployment opts out.
     const isRequired =
       options.authRequired !== undefined
         ? options.authRequired
-        : env.NODE_ENV === 'production' || env.METRICS_AUTH_REQUIRED === 'true';
+        : env.METRICS_AUTH_DISABLED !== 'true' || env.METRICS_AUTH_REQUIRED === 'true';
 
     if (!isRequired) {
       return next();
@@ -598,7 +604,7 @@ export function createMetricsAuthMiddleware(options = {}) {
     return res.status(401).json({
       status: 401,
       error: 'Unauthorized',
-      message: 'Authentication required to access /metrics in production',
+      message: 'Authentication required to access /metrics',
       code: 'METRICS_AUTHENTICATION_REQUIRED',
     });
   };

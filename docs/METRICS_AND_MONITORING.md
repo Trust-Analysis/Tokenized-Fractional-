@@ -78,7 +78,7 @@ All route metrics are normalized (e.g. `/api/v1/rwa/:contractId`) to avoid high-
 
 ## 3. Production Authentication & Security
 
-In production (`NODE_ENV=production` or `METRICS_AUTH_REQUIRED=true`), `GET /metrics` is strictly protected by `metricsAuthMiddleware`.
+`GET /metrics` is protected by `metricsAuthMiddleware` in every environment. Configure a dedicated scrape credential; do not use `METRICS_AUTH_DISABLED` except when the service is isolated from untrusted networks. The Kubernetes ingress and the Nginx frontends also return 404 for this path, so scrapers must reach the backend over its internal network.
 
 ### 3.1 Authentication Credentials
 
@@ -146,10 +146,10 @@ scrape_configs:
           service: 'rwa-marketplace-backend'
           environment: 'production'
 
-    # Secure scraping authentication
+    # Mount this secret file into the Prometheus container; do not commit tokens.
     authorization:
       type: Bearer
-      credentials: '${ADMIN_API_KEY}'
+      credentials_file: '/etc/prometheus/secrets/metrics-token'
 ```
 
 ### 4.2 Cloud / Remote Prometheus Agents

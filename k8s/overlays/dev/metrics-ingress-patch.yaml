@@ -1,0 +1,6 @@
+- op: replace
+  path: /spec/tls/0/hosts/0
+  value: rwa.dev.example.com
+- op: replace
+  path: /spec/rules/0/host
+  value: rwa.dev.example.com

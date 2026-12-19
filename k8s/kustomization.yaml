@@ -36,6 +36,7 @@ resources:
   - frontend-hpa.yaml
   - frontend-pdb.yaml
   - ingress.yaml
+  - metrics-deny-ingress.yaml
   - networkpolicy-default-deny.yaml
   - networkpolicy-allow-dns.yaml
   - networkpolicy-allow-ingress-backend.yaml
