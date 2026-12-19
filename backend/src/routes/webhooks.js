@@ -4,6 +4,10 @@
 import { Router } from 'express';
 
 export function createWebhookRoutes(webhookService, logger, adminAuthMiddleware) {
+  if (typeof adminAuthMiddleware !== 'function') {
+    throw new Error('adminAuthMiddleware is required to create webhook routes');
+  }
+
   const router = Router();
 
   // Public webhook event types endpoint
@@ -25,7 +29,7 @@ export function createWebhookRoutes(webhookService, logger, adminAuthMiddleware)
   });
 
   // Protected endpoints below (Admin or Auth required)
-  const authGuard = adminAuthMiddleware || ((_req, _res, next) => next());
+  const authGuard = adminAuthMiddleware;
 
   router.post('/', authGuard, (req, res) => {
     try {
