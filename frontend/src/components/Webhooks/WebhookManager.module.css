@@ -109,6 +109,12 @@
   border-left: 4px solid #38bdf8;
 }
 
+.webhookFailure {
+  margin-top: 0.4rem;
+  color: #fca5a5;
+  font-size: 0.8rem;
+}
+
 .badge {
   display: inline-block;
   padding: 0.2rem 0.5rem;

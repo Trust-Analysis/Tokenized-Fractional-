@@ -15,65 +15,81 @@
 import { Worker } from 'bullmq';
 import { getConnection, initQueueScheduler, JOB_NAMES, QUEUE_NAME } from './queue.js';
 import { processEmailJob } from './processEmail.js';
+import { NODE_ENV } from '../src/config.js';
+import { closeDatabase, initDatabase } from '../src/services/database.js';
+import { createWebhookService } from '../src/services/webhookService.js';
+import { WebhookDeliveryWorker } from '../src/services/webhookDeliveryWorker.js';
 
 const conn = getConnection();
 
-function start() {
-  if (!conn) {
-    // eslint-disable-next-line no-console
-    console.warn(
-      '[worker] REDIS_URL not configured — worker not started. ' +
-        'Background jobs are falling back to inline processing.',
-    );
-    return null;
-  }
+async function start() {
+  const db = await initDatabase(NODE_ENV);
+  const webhookService = createWebhookService(console, undefined, { db, persistWebhooks: true });
+  const webhookDeliveryWorker = new WebhookDeliveryWorker({ db, webhookService });
+  const webhookPollInterval = setInterval(() => {
+    webhookDeliveryWorker.processOne().catch((error) => {
+      // eslint-disable-next-line no-console
+      console.error('[worker] webhook delivery processing failed:', error.message);
+    });
+  }, Number(process.env.WEBHOOK_WORKER_POLL_INTERVAL_MS || 1000));
 
-  initQueueScheduler();
-
-  const worker = new Worker(
-    QUEUE_NAME,
-    async (job) => {
-      switch (job.name) {
-        case JOB_NAMES.EMAIL:
-          return processEmailJob(job);
-        default:
-          throw new Error(`Unknown job name: ${job.name}`);
-      }
-    },
-    {
-      connection: conn,
-      concurrency: Number(process.env.WORKER_CONCURRENCY || 5),
-      limiter: {
-        max: Number(process.env.WORKER_RATE_LIMIT_MAX || 20),
-        duration: Number(process.env.WORKER_RATE_LIMIT_DURATION || 1000),
+  let emailWorker = null;
+  if (conn) {
+    initQueueScheduler();
+    emailWorker = new Worker(
+      QUEUE_NAME,
+      async (job) => {
+        switch (job.name) {
+          case JOB_NAMES.EMAIL:
+            return processEmailJob(job);
+          default:
+            throw new Error(`Unknown job name: ${job.name}`);
+        }
       },
-    },
-  );
+      {
+        connection: conn,
+        concurrency: Number(process.env.WORKER_CONCURRENCY || 5),
+        limiter: {
+          max: Number(process.env.WORKER_RATE_LIMIT_MAX || 20),
+          duration: Number(process.env.WORKER_RATE_LIMIT_DURATION || 1000),
+        },
+      },
+    );
 
-  worker.on('completed', (job) => {
+    emailWorker.on('completed', (job) => {
+      // eslint-disable-next-line no-console
+      console.log(`[worker] completed ${job.name} ${job.id}`);
+    });
+    emailWorker.on('failed', (job, err) => {
+      // eslint-disable-next-line no-console
+      console.error(`[worker] failed ${job?.name} ${job?.id}:`, err.message);
+    });
+    emailWorker.on('error', (err) => {
+      // eslint-disable-next-line no-console
+      console.error('[worker] error:', err.message);
+    });
+  } else {
     // eslint-disable-next-line no-console
-    console.log(`[worker] completed ${job.name} ${job.id}`);
-  });
-  worker.on('failed', (job, err) => {
-    // eslint-disable-next-line no-console
-    console.error(`[worker] failed ${job?.name} ${job?.id}:`, err.message);
-  });
-  worker.on('error', (err) => {
-    // eslint-disable-next-line no-console
-    console.error('[worker] error:', err.message);
-  });
+    console.warn('[worker] REDIS_URL not configured — email jobs remain inline; webhook outbox worker is running.');
+  }
 
   const shutdown = async () => {
     // eslint-disable-next-line no-console
     console.log('[worker] shutting down…');
-    await worker.close();
+    clearInterval(webhookPollInterval);
+    if (emailWorker) await emailWorker.close();
     if (conn) await conn.quit();
+    await closeDatabase();
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 
-  return worker;
+  return { emailWorker, webhookDeliveryWorker };
 }
 
-start();
+start().catch((error) => {
+  // eslint-disable-next-line no-console
+  console.error('[worker] startup failed:', error.message);
+  process.exitCode = 1;
+});

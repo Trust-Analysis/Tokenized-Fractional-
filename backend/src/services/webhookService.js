@@ -11,12 +11,24 @@ import {
   timingSafeEqual,
 } from 'crypto';
 import { parseWebhookUrl, postWebhook } from '../utils/safeWebhookRequest.js';
+import { loadWebhooks, saveWebhooks } from './dataService.js';
 
 const SIGNATURE_PREFIX = 'sha256=';
 const DEFAULT_BACKOFF_SCHEDULE_MS = [60_000, 300_000, 1_800_000]; // 1m, 5m, 30m
 const MAX_BACKOFF_MS = 1_800_000; // 30m cap
+const DEFAULT_DELIVERIES_PER_WEBHOOK = 100;
+const DEFAULT_DELIVERY_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const HKDF_INFO = Buffer.from('rwa-webhook-payload-encryption-v1', 'utf8');
 const MIN_SECRET_BYTES = 32;
+
+function parseJson(value) {
+  if (typeof value !== 'string') return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
 
 function getHeader(headers, name) {
   if (!headers) return undefined;
@@ -95,28 +107,53 @@ class WebhookService {
   constructor(logger = console, requestWebhook = postWebhook, options = {}) {
     this.logger = logger;
     this.requestWebhook = requestWebhook;
-    this.webhooks = new Map(); // id -> webhook config
+    this.db = options.db || null;
+    this.persistWebhooks = options.persistWebhooks === true;
+    const savedWebhooks = options.loadWebhooks === false ? {} : loadWebhooks();
+    this.webhooks = new Map(Object.entries(savedWebhooks).map(([id, webhook]) => {
+      const { ipWhitelist: _ipWhitelist, ...stored } = webhook;
+      return [id, {
+        ...stored,
+        id: stored.id || id,
+        eventTypes: stored.eventTypes || stored.events || [],
+        failureCount: stored.failureCount || 0,
+        lastError: stored.lastError || null,
+        disabledReason: stored.disabledReason || null,
+      }];
+    }));
     this.deliveries = new Map(); // deliveryId -> delivery log
     this.maxRetries = options.maxRetries ?? 5;
-    this.maxDeliveryLogs = Number(process.env.WEBHOOK_MAX_DELIVERY_LOGS || 500);
+    this.maxDeliveryLogs = Math.max(1, Number(options.maxDeliveryLogs
+      ?? process.env.WEBHOOK_MAX_DELIVERIES_PER_WEBHOOK
+      ?? process.env.WEBHOOK_MAX_DELIVERY_LOGS
+      ?? DEFAULT_DELIVERIES_PER_WEBHOOK) || DEFAULT_DELIVERIES_PER_WEBHOOK);
+    this.deliveryTtlMs = Math.max(1, Number(options.deliveryTtlMs
+      ?? process.env.WEBHOOK_DELIVERY_TTL_MS
+      ?? DEFAULT_DELIVERY_TTL_MS) || DEFAULT_DELIVERY_TTL_MS);
+    this.disableThreshold = options.disableThreshold ?? 5;
     this.secretEncryptionKey = process.env.WEBHOOK_SECRET_ENCRYPTION_KEY || '';
     this.backoffScheduleMs = options.backoffScheduleMs || DEFAULT_BACKOFF_SCHEDULE_MS;
     this.maxBackoffMs = options.maxBackoffMs ?? MAX_BACKOFF_MS;
     this.random = options.random || Math.random;
-    this.sleep = options.sleep || ((ms) => new Promise((res) => setTimeout(res, ms)));
+  }
+
+  persistWebhookConfig() {
+    if (this.persistWebhooks) {
+      saveWebhooks(Object.fromEntries(this.webhooks));
+    }
   }
 
   /**
    * Register a new webhook endpoint.
    */
-  registerWebhook({ url, secret, eventTypes = [], ipWhitelist = [], description = '', encrypted = false }) {
+  registerWebhook({ url, secret, eventTypes = [], description = '', encrypted = false, ownerEmail }) {
     parseWebhookUrl(url);
 
     if (secret !== undefined && secret !== null) {
       validateWebhookSecret(secret);
     }
 
-    const id = randomUUID();
+    const id = `wh_${randomUUID().replace(/-/g, '')}`;
     const webhookSecret = secret ?? randomBytes(32).toString('hex');
     const salt = randomBytes(16).toString('hex');
     const webhook = {
@@ -125,15 +162,21 @@ class WebhookService {
       secret: webhookSecret,
       salt,
       eventTypes: Array.isArray(eventTypes) ? eventTypes : [],
-      ipWhitelist: Array.isArray(ipWhitelist) ? ipWhitelist : [],
       description,
+      ownerEmail: ownerEmail || null,
       encrypted: Boolean(encrypted),
       active: true,
+      failureCount: 0,
+      lastError: null,
+      disabledReason: null,
+      lastFailureAt: null,
+      lastSuccessAt: null,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
 
     this.webhooks.set(id, webhook);
+    this.persistWebhookConfig();
     this.logger.info({ webhookId: id, url }, 'Webhook registered successfully');
     return webhook;
   }
@@ -178,6 +221,7 @@ class WebhookService {
     };
 
     this.webhooks.set(id, updated);
+    this.persistWebhookConfig();
     return {
       ...this.toPublicWebhook(updated),
       secret: newSecret,
@@ -190,7 +234,12 @@ class WebhookService {
       throw new Error('Webhook not found');
     }
 
-    const nextUpdates = { ...updates };
+    const nextUpdates = {};
+    for (const key of ['url', 'eventTypes', 'description', 'encrypted', 'ownerEmail', 'active', 'secret']) {
+      if (Object.prototype.hasOwnProperty.call(updates, key)) {
+        nextUpdates[key] = updates[key];
+      }
+    }
     if (Object.prototype.hasOwnProperty.call(updates, 'secret') && updates.secret !== undefined) {
       validateWebhookSecret(updates.secret);
       nextUpdates.salt = updates.salt || randomBytes(16).toString('hex');
@@ -203,6 +252,7 @@ class WebhookService {
     };
 
     this.webhooks.set(id, updated);
+    this.persistWebhookConfig();
     return updated;
   }
 
@@ -211,6 +261,7 @@ class WebhookService {
       throw new Error('Webhook not found');
     }
     this.webhooks.delete(id);
+    this.persistWebhookConfig();
     return true;
   }
 
@@ -292,22 +343,46 @@ class WebhookService {
       w => w.active && (w.eventTypes.includes('*') || w.eventTypes.includes(eventType))
     );
 
-    const deliveryPromises = matchingWebhooks.map(webhook =>
-      this.deliverWebhook(webhook, eventType, eventData)
-    );
-
-    return Promise.all(deliveryPromises);
+    return Promise.all(matchingWebhooks.map(webhook => (
+      this.db
+        ? this.enqueueDelivery(webhook.id, eventType, eventData)
+        : this.deliverWebhook(webhook, eventType, eventData)
+    )));
   }
 
   /**
-   * Execute webhook delivery with retry logic and backoff.
+   * Persist a delivery before a worker attempts it.
    */
-  async deliverWebhook(webhook, eventType, eventData, attempt = 1) {
+  async enqueueDelivery(webhookId, eventType, eventData) {
+    if (!this.db) {
+      throw new Error('Webhook outbox database is not configured');
+    }
+    const now = new Date();
+    const id = randomUUID();
+    await this.db('webhook_outbox').insert({
+      id,
+      webhook_id: webhookId,
+      event_type: eventType,
+      event_data: eventData,
+      status: 'pending',
+      attempts: 0,
+      next_attempt_at: now,
+      lease_until: null,
+      last_error: null,
+      created_at: now,
+      updated_at: now,
+    });
+    return { id, webhookId, eventType, status: 'pending', createdAt: now.toISOString() };
+  }
+
+  /**
+   * Execute exactly one attempt. Retry scheduling is owned by the durable worker.
+   */
+  async deliverWebhook(webhook, eventType, eventData, attempt = 1, outboxId = randomUUID(), timestamp = new Date().toISOString()) {
     const deliveryId = randomUUID();
-    const timestamp = new Date().toISOString();
     
     let payload = {
-      id: deliveryId,
+      id: outboxId,
       event: eventType,
       timestamp,
       data: eventData,
@@ -326,6 +401,7 @@ class WebhookService {
 
     const deliveryLog = {
       id: deliveryId,
+      outboxId,
       webhookId: webhook.id,
       url: webhook.url,
       eventType,
@@ -334,10 +410,12 @@ class WebhookService {
       statusCode: null,
       responseBody: null,
       error: null,
+      failureType: null,
       isEncrypted,
       signature,
       durationMs: 0,
       timestamp,
+      eventData,
     };
 
     const startTime = Date.now();
@@ -348,7 +426,7 @@ class WebhookService {
         'Content-Type': 'application/json',
         'X-Webhook-Signature': `sha256=${signature}`,
         'X-Webhook-Event': eventType,
-        'X-Webhook-Delivery': deliveryId,
+        'X-Webhook-Delivery': outboxId,
         'X-Webhook-Encrypted': isEncrypted ? 'true' : 'false',
         'User-Agent': 'RWA-Platform-Webhook/1.0',
       };
@@ -381,8 +459,7 @@ class WebhookService {
 
       if (response.ok) {
         deliveryLog.status = 'success';
-        this.deliveries.set(deliveryId, deliveryLog);
-        this.enforceDeliveryRetention();
+        await this.recordDelivery(deliveryLog);
         this.logger.info(
           { webhookId: webhook.id, deliveryId, attempt },
           'Webhook delivery succeeded',
@@ -402,22 +479,14 @@ class WebhookService {
       }
       deliveryLog.status = 'failed';
       deliveryLog.error = err.message;
-      this.deliveries.set(deliveryId, deliveryLog);
-      this.enforceDeliveryRetention();
+      deliveryLog.failureType = err.retryable === false ? 'permanent' : 'transient';
+      deliveryLog.retryAfter = err.retryAfter || null;
+      await this.recordDelivery(deliveryLog);
 
       this.logger.warn(
         { webhookId: webhook.id, deliveryId, attempt, error: err.message },
         'Webhook delivery attempt failed',
       );
-
-      const shouldRetry = err.retryable !== undefined ? err.retryable : true;
-      // Retry with capped exponential backoff + jitter when retryable and attempt < maxRetries
-      if (shouldRetry && attempt < this.maxRetries) {
-        const delayMs = this.computeRetryDelay(attempt, err.retryAfter);
-        await this.sleep(delayMs);
-        return this.deliverWebhook(webhook, eventType, eventData, attempt + 1);
-      }
-
       return deliveryLog;
     }
   }
@@ -438,14 +507,72 @@ class WebhookService {
     return Math.round(half + this.random() * half);
   }
 
-  /**
-   * Prune oldest delivery records when the store exceeds maxDeliveryLogs.
-   */
-  enforceDeliveryRetention() {
-    while (this.deliveries.size > this.maxDeliveryLogs) {
-      const oldestKey = this.deliveries.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.deliveries.delete(oldestKey);
+  async recordDelivery(delivery) {
+    if (this.db) {
+      await this.db('webhook_deliveries').insert({
+        id: delivery.id,
+        outbox_id: delivery.outboxId,
+        webhook_id: delivery.webhookId,
+        url: delivery.url,
+        event_type: delivery.eventType,
+        attempt: delivery.attempt,
+        status: delivery.status,
+        status_code: delivery.statusCode,
+        response_body: delivery.responseBody,
+        error: delivery.error,
+        failure_type: delivery.failureType,
+        is_encrypted: delivery.isEncrypted,
+        signature: delivery.signature,
+        duration_ms: delivery.durationMs,
+        event_data: delivery.eventData,
+        timestamp: delivery.timestamp,
+      });
+      await this.pruneDatabaseDeliveries(delivery.webhookId);
+      return;
+    }
+
+    this.deliveries.set(delivery.id, delivery);
+    this.enforceDeliveryRetention(delivery.webhookId);
+  }
+
+  enforceDeliveryRetention(webhookId, now = Date.now()) {
+    const cutoff = now - this.deliveryTtlMs;
+    let retainedCount = 0;
+    for (const [id, delivery] of this.deliveries) {
+      if (delivery.webhookId === webhookId && Date.parse(delivery.timestamp) < cutoff) {
+        this.deliveries.delete(id);
+      } else if (delivery.webhookId === webhookId) {
+        retainedCount += 1;
+      }
+    }
+
+    for (const [id, delivery] of this.deliveries) {
+      if (retainedCount <= this.maxDeliveryLogs) break;
+      if (delivery.webhookId === webhookId) {
+        this.deliveries.delete(id);
+        retainedCount -= 1;
+      }
+    }
+  }
+
+  async pruneDatabaseDeliveries(webhookId, now = new Date()) {
+    const cutoff = new Date(now.getTime() - this.deliveryTtlMs);
+    await this.db('webhook_deliveries')
+      .where({ webhook_id: webhookId })
+      .where('timestamp', '<', cutoff)
+      .del();
+
+    const retained = await this.db('webhook_deliveries')
+      .select('id')
+      .where({ webhook_id: webhookId })
+      .orderBy('timestamp', 'desc')
+      .limit(this.maxDeliveryLogs);
+    const retainedIds = retained.map(row => row.id);
+    const excess = this.db('webhook_deliveries').where({ webhook_id: webhookId });
+    if (retainedIds.length > 0) {
+      await excess.whereNotIn('id', retainedIds).del();
+    } else {
+      await excess.del();
     }
   }
 
@@ -453,7 +580,7 @@ class WebhookService {
    * Replay a previous delivery.
    */
   async replayDelivery(deliveryId) {
-    const existing = this.deliveries.get(deliveryId);
+    const existing = await this.getDelivery(deliveryId);
     if (!existing) {
       throw new Error('Delivery record not found');
     }
@@ -463,7 +590,10 @@ class WebhookService {
       throw new Error('Webhook configuration no longer exists');
     }
 
-    return this.deliverWebhook(webhook, existing.eventType, { replayedFrom: deliveryId }, 1);
+    const data = existing.eventData ?? { replayedFrom: deliveryId };
+    return this.db
+      ? this.enqueueDelivery(webhook.id, existing.eventType, data)
+      : this.deliverWebhook(webhook, existing.eventType, data);
   }
 
   /**
@@ -481,23 +611,72 @@ class WebhookService {
       timestamp: new Date().toISOString(),
     };
 
-    return this.deliverWebhook(webhook, WEBHOOK_EVENTS.CUSTOM_EVENT, testData, 1);
+    return this.db
+      ? this.enqueueDelivery(webhook.id, WEBHOOK_EVENTS.CUSTOM_EVENT, testData)
+      : this.deliverWebhook(webhook, WEBHOOK_EVENTS.CUSTOM_EVENT, testData);
+  }
+
+  async getDelivery(deliveryId) {
+    if (!this.db) return this.deliveries.get(deliveryId) || null;
+    const row = await this.db('webhook_deliveries').where({ id: deliveryId }).first();
+    if (!row) return null;
+    return this.mapDeliveryRow(row);
+  }
+
+  mapDeliveryRow(row) {
+    return {
+      id: row.id,
+      outboxId: row.outbox_id,
+      webhookId: row.webhook_id,
+      url: row.url,
+      eventType: row.event_type,
+      attempt: row.attempt,
+      status: row.status,
+      statusCode: row.status_code,
+      responseBody: row.response_body,
+      error: row.error,
+      failureType: row.failure_type,
+      isEncrypted: Boolean(row.is_encrypted),
+      signature: row.signature,
+      durationMs: row.duration_ms,
+      timestamp: new Date(row.timestamp).toISOString(),
+      eventData: parseJson(row.event_data),
+    };
   }
 
   /**
    * Get delivery records for a webhook.
    */
-  getDeliveries(webhookId) {
+  async getDeliveries(webhookId) {
+    const cutoff = new Date(Date.now() - this.deliveryTtlMs);
+    if (this.db) {
+      const rows = await this.db('webhook_deliveries')
+        .where({ webhook_id: webhookId })
+        .andWhere('timestamp', '>=', cutoff)
+        .orderBy('timestamp', 'desc')
+        .limit(this.maxDeliveryLogs);
+      return rows.map(row => this.mapDeliveryRow(row));
+    }
+    this.enforceDeliveryRetention(webhookId);
     return Array.from(this.deliveries.values())
-      .filter(d => d.webhookId === webhookId)
-      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+      .filter(delivery => delivery.webhookId === webhookId)
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
   }
 
   /**
    * Get overall webhook performance analytics.
    */
-  getAnalytics() {
-    const allDeliveries = Array.from(this.deliveries.values());
+  async getAnalytics() {
+    let allDeliveries;
+    if (this.db) {
+      const cutoff = new Date(Date.now() - this.deliveryTtlMs);
+      const rows = await this.db('webhook_deliveries')
+        .where('timestamp', '>=', cutoff)
+        .select('*');
+      allDeliveries = rows.map(row => this.mapDeliveryRow(row));
+    } else {
+      allDeliveries = Array.from(this.deliveries.values());
+    }
     const totalDeliveries = allDeliveries.length;
     const successful = allDeliveries.filter(d => d.status === 'success').length;
     const failed = allDeliveries.filter(d => d.status === 'failed').length;
@@ -521,16 +700,73 @@ class WebhookService {
       eventsBreakdown,
     };
   }
+
+  noteDeliverySuccess(webhookId) {
+    const webhook = this.getWebhook(webhookId);
+    if (!webhook) return;
+    this.webhooks.set(webhookId, {
+      ...webhook,
+      failureCount: 0,
+      lastSuccessAt: new Date().toISOString(),
+      lastError: null,
+      disabledReason: null,
+      updatedAt: new Date().toISOString(),
+    });
+    this.persistWebhookConfig();
+  }
+
+  noteDeliveryFailure(webhookId, error, failureType) {
+    const webhook = this.getWebhook(webhookId);
+    if (!webhook) return false;
+    const failureCount = (webhook.failureCount || 0) + 1;
+    const disabled = failureCount >= this.disableThreshold;
+    const disabledReason = disabled
+      ? `Disabled after ${failureCount} consecutive delivery failures (${failureType}).`
+      : webhook.disabledReason || null;
+    this.webhooks.set(webhookId, {
+      ...webhook,
+      failureCount,
+      lastFailureAt: new Date().toISOString(),
+      lastError: error,
+      active: disabled ? false : webhook.active,
+      disabledReason,
+      updatedAt: new Date().toISOString(),
+    });
+    this.persistWebhookConfig();
+    return disabled && Boolean(webhook.active);
+  }
+
+  enableWebhook(id) {
+    const webhook = this.getWebhook(id);
+    if (!webhook) throw new Error('Webhook not found');
+    const updated = {
+      ...webhook,
+      active: true,
+      failureCount: 0,
+      disabledReason: null,
+      updatedAt: new Date().toISOString(),
+    };
+    this.webhooks.set(id, updated);
+    this.persistWebhookConfig();
+    return updated;
+  }
 }
 
 export const createWebhookService = (logger, requestWebhook, options) =>
   new WebhookService(logger, requestWebhook, options);
 
+let configuredWebhookService = null;
+
+export function configureWebhookService(service) {
+  configuredWebhookService = service;
+}
+
 /**
- * Fire webhooks for a given event. Convenience function that
- * creates a temporary service instance and dispatches the event.
+ * Persist webhook deliveries for the background worker.
  */
-export const fireWebhooks = async (eventType, eventData, logger = console) => {
-  const service = createWebhookService(logger);
-  return service.dispatchEvent(eventType, eventData);
+export const fireWebhooks = async (eventType, eventData) => {
+  if (!configuredWebhookService) {
+    throw new Error('Webhook service is not initialized');
+  }
+  return configuredWebhookService.dispatchEvent(eventType, eventData);
 };

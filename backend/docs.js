@@ -108,6 +108,8 @@ const options = {
             events: { type: 'array', items: { type: 'string', enum: ['asset.created', 'asset.updated', 'asset.deleted', 'asset.approved', 'asset.rejected'] }, description: 'Events to subscribe to' },
             secret: { type: 'string', description: 'Optional secret for HMAC signing' },
             active: { type: 'boolean', description: 'Whether the webhook is active' },
+            lastError: { type: 'string', nullable: true, description: 'Most recent delivery failure' },
+            disabledReason: { type: 'string', nullable: true, description: 'Why the endpoint was disabled' },
             createdAt: { type: 'string', format: 'date-time' },
             updatedAt: { type: 'string', format: 'date-time' },
             lastSuccessAt: { type: 'string', format: 'date-time', nullable: true },
@@ -117,10 +119,12 @@ const options = {
         },
         WebhookInput: {
           type: 'object',
-          required: ['url', 'events'],
+          required: ['url'],
+          anyOf: [{ required: ['events'] }, { required: ['eventTypes'] }],
           properties: {
             url: { type: 'string', format: 'uri', description: 'URL to call on events' },
             events: { type: 'array', items: { type: 'string', enum: ['asset.created', 'asset.updated', 'asset.deleted', 'asset.approved', 'asset.rejected'] }, description: 'Events to subscribe to' },
+            eventTypes: { type: 'array', items: { type: 'string' }, description: 'Events to subscribe to' },
             secret: { type: 'string', description: 'Optional secret for HMAC signing' },
             active: { type: 'boolean', description: 'Whether the webhook is active (default true)' },
           },
@@ -366,6 +370,24 @@ const options = {
               description: 'List of registered webhooks',
               content: { 'application/json': { schema: { type: 'array', items: { $ref: '#/components/schemas/Webhook' } } } },
             },
+            '/api/v1/webhooks/analytics': {
+              get: {
+                tags: ['Webhooks'],
+                summary: 'Get delivery analytics (admin only)',
+                security: [{ ApiKeyAuth: [] }],
+                responses: {
+                  '200': { description: 'Delivery analytics' },
+                  '401': { description: 'Unauthorized' },
+                },
+              },
+            },
+            '/api/v1/webhooks/events': {
+              get: {
+                tags: ['Webhooks'],
+                summary: 'List supported webhook event types',
+                responses: { '200': { description: 'Supported event types' } },
+              },
+            },
             '401': { description: 'Unauthorized', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
           },
         },
@@ -396,6 +418,66 @@ const options = {
             '200': { description: 'Webhook details', content: { 'application/json': { schema: { $ref: '#/components/schemas/Webhook' } } } },
             '401': { description: 'Unauthorized', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
             '404': { description: 'Webhook not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
+          },
+          '/api/v1/webhooks/{id}/deliveries': {
+            get: {
+              tags: ['Webhooks'],
+              summary: 'List recent delivery attempts for a webhook (admin only)',
+              security: [{ ApiKeyAuth: [] }],
+              parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+              responses: {
+                '200': { description: 'Recent delivery attempts (up to 100, retained for 30 days)' },
+                '401': { description: 'Unauthorized' },
+              },
+            },
+          },
+          '/api/v1/webhooks/{id}/enable': {
+            post: {
+              tags: ['Webhooks'],
+              summary: 'Re-enable a disabled webhook (admin only)',
+              security: [{ ApiKeyAuth: [] }],
+              parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+              responses: {
+                '200': { description: 'Webhook re-enabled' },
+                '404': { description: 'Webhook not found' },
+              },
+            },
+          },
+          '/api/v1/webhooks/{id}/rotate-secret': {
+            post: {
+              tags: ['Webhooks'],
+              summary: 'Rotate a webhook signing secret (admin only)',
+              security: [{ ApiKeyAuth: [] }],
+              parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+              responses: {
+                '200': { description: 'Secret rotated' },
+                '404': { description: 'Webhook not found' },
+              },
+            },
+          },
+          '/api/v1/webhooks/{id}/test': {
+            post: {
+              tags: ['Webhooks'],
+              summary: 'Queue a test delivery (admin only)',
+              security: [{ ApiKeyAuth: [] }],
+              parameters: [{ in: 'path', name: 'id', required: true, schema: { type: 'string' } }],
+              responses: {
+                '202': { description: 'Test delivery queued' },
+                '404': { description: 'Webhook not found' },
+              },
+            },
+          },
+          '/api/v1/webhooks/deliveries/{deliveryId}/replay': {
+            post: {
+              tags: ['Webhooks'],
+              summary: 'Queue a replay of a delivery (admin only)',
+              security: [{ ApiKeyAuth: [] }],
+              parameters: [{ in: 'path', name: 'deliveryId', required: true, schema: { type: 'string' } }],
+              responses: {
+                '200': { description: 'Replay queued' },
+                '400': { description: 'Delivery record not found' },
+              },
+            },
           },
         },
         patch: {
