@@ -1,4 +1,5 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
+import Redis from 'ioredis';
 import { onBackgroundError } from '../utils/backgroundTask.js';
 
 const TIERS = {
@@ -44,6 +45,110 @@ const TIERS = {
 };
 
 const TIER_ORDER = ['free', 'premium', 'enterprise'];
+
+const REDIS_RATE_LIMIT_SCRIPT = `
+local now = tonumber(ARGV[1])
+local member = ARGV[2]
+local function check_window(key, window_ms, limit)
+  if limit == 0 then return 1, 0, 0 end
+  redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window_ms)
+  local count = redis.call('ZCARD', key)
+  if count >= limit then
+    local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    return 0, count, math.max(0, tonumber(oldest[2]) + window_ms - now)
+  end
+  redis.call('ZADD', key, now, member)
+  redis.call('PEXPIRE', key, window_ms + 1000)
+  count = count + 1
+  local oldest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+  return 1, count, math.max(0, tonumber(oldest[2]) + window_ms - now)
+end
+
+local allowed, minute_count, reset_ms = check_window(KEYS[1], tonumber(ARGV[3]), tonumber(ARGV[4]))
+if allowed == 0 then return {0, 'rate_limit', minute_count, reset_ms, 0, 0, 0} end
+
+local capacity = tonumber(ARGV[5])
+local replenish_count = tonumber(ARGV[6])
+local replenish_ms = tonumber(ARGV[7])
+local tokens = tonumber(redis.call('HGET', KEYS[2], 'tokens')) or capacity
+local last_replenish = tonumber(redis.call('HGET', KEYS[2], 'last_replenish')) or now
+local intervals = math.floor((now - last_replenish) / replenish_ms)
+if intervals > 0 then
+  tokens = math.min(capacity, tokens + intervals * replenish_count)
+  last_replenish = last_replenish + intervals * replenish_ms
+end
+if tokens < 1 then
+  redis.call('HSET', KEYS[2], 'tokens', tokens, 'last_replenish', last_replenish)
+  redis.call('PEXPIRE', KEYS[2], 86401000)
+  return {0, 'burst_limit', minute_count, reset_ms, tokens, 0, 0}
+end
+tokens = tokens - 1
+redis.call('HSET', KEYS[2], 'tokens', tokens, 'last_replenish', last_replenish)
+redis.call('PEXPIRE', KEYS[2], 86401000)
+
+local hourly_allowed, hourly_count, hourly_reset = check_window(KEYS[3], 3600000, tonumber(ARGV[8]))
+if hourly_allowed == 0 then return {0, 'hourly_limit', minute_count, hourly_reset, tokens, hourly_count, 0} end
+local daily_allowed, daily_count, daily_reset = check_window(KEYS[4], 86400000, tonumber(ARGV[9]))
+if daily_allowed == 0 then return {0, 'daily_limit', minute_count, daily_reset, tokens, hourly_count, daily_count} end
+
+return {1, '', minute_count, reset_ms, tokens, hourly_count, daily_count}
+`;
+
+class RedisRateLimitStore {
+  constructor(redisClient) {
+    this.redis = redisClient;
+    this.redis.defineCommand('checkRateLimitAtomic', {
+      numberOfKeys: 4,
+      lua: REDIS_RATE_LIMIT_SCRIPT,
+    });
+  }
+
+  async check(apiKey, config) {
+    const keyHash = createHash('sha256').update(apiKey).digest('hex');
+    const prefix = `rate-limit:v1:${keyHash}`;
+    const result = await this.redis.checkRateLimitAtomic(
+      `${prefix}:minute`,
+      `${prefix}:burst`,
+      `${prefix}:hour`,
+      `${prefix}:day`,
+      Date.now(),
+      randomUUID(),
+      config.windowMs,
+      config.maxRequests,
+      config.burstCapacity,
+      config.burstReplenishCount,
+      config.burstReplenishMs,
+      config.hourlyLimit || 0,
+      config.dailyLimit || 0,
+    );
+
+    return {
+      allowed: Number(result[0]) === 1,
+      reason: result[1] || null,
+      current: Number(result[2]),
+      resetMs: Number(result[3]),
+      burstRemaining: Number(result[4]),
+      hourlyCount: Number(result[5]),
+      dailyCount: Number(result[6]),
+      status: Number(result[0]) === 1 ? 200 : 429,
+    };
+  }
+
+  async reset(apiKey) {
+    const keyHash = createHash('sha256').update(apiKey).digest('hex');
+    const prefix = `rate-limit:v1:${keyHash}`;
+    await this.redis.del(
+      `${prefix}:minute`,
+      `${prefix}:burst`,
+      `${prefix}:hour`,
+      `${prefix}:day`,
+    );
+  }
+
+  close() {
+    this.redis.disconnect();
+  }
+}
 
 class SlidingWindowCounter {
   constructor(options = {}) {
@@ -117,24 +222,24 @@ class TokenBucket {
 }
 
 class RateLimitRecord {
-  constructor(apiKey, tier = 'free') {
+  constructor(apiKey, tier = 'free', { distributed = false } = {}) {
     this.apiKey = apiKey;
     this.tier = tier;
     this.config = TIERS[tier] || TIERS.free;
-    this.slidingWindow = new SlidingWindowCounter({
+    this.slidingWindow = distributed ? null : new SlidingWindowCounter({
       windowMs: this.config.windowMs,
       maxRequests: this.config.maxRequests,
     });
-    this.burstBucket = new TokenBucket({
+    this.burstBucket = distributed ? null : new TokenBucket({
       capacity: this.config.burstCapacity,
       replenishRate: this.config.burstReplenishCount,
       replenishInterval: this.config.burstReplenishMs,
     });
-    this.hourlyWindow = new SlidingWindowCounter({
+    this.hourlyWindow = distributed ? null : new SlidingWindowCounter({
       windowMs: 3600000,
       maxRequests: this.config.hourlyLimit || Infinity,
     });
-    this.dailyWindow = new SlidingWindowCounter({
+    this.dailyWindow = distributed ? null : new SlidingWindowCounter({
       windowMs: 86400000,
       maxRequests: this.config.dailyLimit || Infinity,
     });
@@ -210,9 +315,9 @@ class RateLimitRecord {
   get headers() {
     return {
       'X-RateLimit-Limit': String(this.config.maxRequests),
-      'X-RateLimit-Remaining': String(Math.max(0, this.config.maxRequests - this.slidingWindow.count)),
-      'X-RateLimit-Reset': String(Math.ceil((Date.now() + this.slidingWindow.resetTime) / 1000)),
-      'X-RateLimit-Burst-Remaining': String(this.burstBucket.remaining),
+      'X-RateLimit-Remaining': String(Math.max(0, this.config.maxRequests - (this.slidingWindow?.count || 0))),
+      'X-RateLimit-Reset': String(Math.ceil((Date.now() + (this.slidingWindow?.resetTime || 0)) / 1000)),
+      'X-RateLimit-Burst-Remaining': String(this.burstBucket?.remaining ?? this.config.burstCapacity),
       'X-RateLimit-Tier': this.config.name,
       'X-RateLimit-Concurrent': String(this.concurrent),
       'X-RateLimit-Concurrent-Max': String(this.concurrentMax),
@@ -225,14 +330,14 @@ class RateLimitRecord {
       tier: this.tier,
       totalRequests: this.totalRequests,
       totalBlocked: this.totalBlocked,
-      currentWindowCount: this.slidingWindow.count,
-      burstRemaining: this.burstBucket.remaining,
+      currentWindowCount: this.slidingWindow?.count || 0,
+      burstRemaining: this.burstBucket?.remaining ?? this.config.burstCapacity,
       concurrent: this.concurrent,
       hourlyRemaining: this.config.hourlyLimit
-        ? Math.max(0, this.config.hourlyLimit - this.hourlyWindow.count)
+        ? Math.max(0, this.config.hourlyLimit - (this.hourlyWindow?.count || 0))
         : null,
       dailyRemaining: this.config.dailyLimit
-        ? Math.max(0, this.config.dailyLimit - this.dailyWindow.count)
+        ? Math.max(0, this.config.dailyLimit - (this.dailyWindow?.count || 0))
         : null,
       createdAt: this.createdAt,
       lastRequestAt: this.lastRequestAt,
@@ -249,6 +354,19 @@ export class RateLimiterService {
     this.anomalyDetector = options.anomalyDetector || null;
     this.geoLimiter = options.geoLimiter || null;
     this.billingService = options.billingService || null;
+    this.counterStore = options.counterStore || null;
+    this.ownsCounterStore = false;
+    if (!this.counterStore && options.redisClient) {
+      this.counterStore = new RedisRateLimitStore(options.redisClient);
+    } else if (!this.counterStore && process.env.REDIS_URL) {
+      const redisClient = new Redis(process.env.REDIS_URL, {
+        lazyConnect: true,
+        connectTimeout: 2000,
+        maxRetriesPerRequest: 1,
+      });
+      this.counterStore = new RedisRateLimitStore(redisClient);
+      this.ownsCounterStore = true;
+    }
 
     this._initTiersFromEnv();
     this._cleanupInterval = setInterval(() => this._cleanup(), 60000);
@@ -315,7 +433,9 @@ export class RateLimiterService {
   _getRecord(apiKey) {
     if (!this.records.has(apiKey)) {
       const tier = this.getTier(apiKey);
-      this.records.set(apiKey, new RateLimitRecord(apiKey, tier));
+      this.records.set(apiKey, new RateLimitRecord(apiKey, tier, {
+        distributed: Boolean(this.counterStore),
+      }));
     }
     return this.records.get(apiKey);
   }
@@ -378,13 +498,37 @@ export class RateLimiterService {
     record.acquire();
 
     try {
-      const result = record.check();
+      let result;
+      let distributedCounters = null;
+      if (this.counterStore) {
+        record.totalRequests++;
+        record.lastRequestAt = Date.now();
+        if (record.concurrent >= record.concurrentMax) {
+          record.totalBlocked++;
+          result = { allowed: false, reason: 'concurrent_limit', status: 429 };
+        } else {
+          distributedCounters = await this.counterStore.check(apiKey, record.config);
+          result = distributedCounters;
+          if (!result.allowed) record.totalBlocked++;
+        }
+      } else {
+        result = record.check();
+      }
 
       const responseHeaders = {
         ...record.headers,
         'X-RateLimit-Request-Cost': String(TIERS[record.tier]?.costPerRequest || 1),
         'X-RateLimit-Tier-Name': TIERS[record.tier]?.name || 'Free',
       };
+      if (distributedCounters) {
+        responseHeaders['X-RateLimit-Remaining'] = String(
+          Math.max(0, record.config.maxRequests - distributedCounters.current),
+        );
+        responseHeaders['X-RateLimit-Reset'] = String(
+          Math.ceil((Date.now() + distributedCounters.resetMs) / 1000),
+        );
+        responseHeaders['X-RateLimit-Burst-Remaining'] = String(distributedCounters.burstRemaining);
+      }
 
       if (!result.allowed) {
         if (this.analytics) {
@@ -425,7 +569,7 @@ export class RateLimiterService {
         await this.analytics.logRequest({
           apiKey, ip, geo, path, method,
           tier: record.tier,
-          windowCount: result.current,
+          windowCount: distributedCounters?.current ?? result.current,
         });
       }
 
@@ -475,6 +619,9 @@ export class RateLimiterService {
 
   async resetKey(apiKey) {
     this.records.delete(apiKey);
+    if (this.counterStore) {
+      await this.counterStore.reset(apiKey);
+    }
     if (this.analytics) {
       await this.analytics.logEvent('rate_limit.reset', { apiKey });
     }
@@ -507,6 +654,9 @@ export class RateLimiterService {
   destroy() {
     if (this._cleanupInterval) {
       clearInterval(this._cleanupInterval);
+    }
+    if (this.ownsCounterStore) {
+      this.counterStore.close();
     }
   }
 }

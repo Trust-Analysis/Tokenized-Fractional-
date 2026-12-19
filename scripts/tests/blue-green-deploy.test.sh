@@ -61,7 +61,7 @@ S="$SANDBOX"
 url="${@: -1}"
 echo "curl $url" >>"$S/curl.log"
 case "$url" in
-  http://candidate/health)
+  http://candidate/livez)
     [[ -f "$S/fail-health" ]] && exit 22
     echo '{"status":"ok"}' ;;
   http://candidate/ready)

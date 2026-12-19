@@ -6,8 +6,9 @@ This repository supports blue-green deployments for zero-downtime updates. Two p
 
 - Two backend services: blue and green
 - Two frontend sites: blue and green
-- `GET /health`: liveness. The process is up. It also reports `service.deploymentColor`.
-- `GET /ready`: readiness (issue #1252). Returns 200 only when the database answers a query and, when `REDIS_URL` is set, Redis answers `PING`. Otherwise it returns 503.
+- `GET /health`: reports storage/Redis dependency status and service build information; HTTP 503 means dependencies are degraded.
+- `GET /livez`: liveness probe using the same response schema. It returns HTTP 200 while the process is serving, even when dependencies are degraded.
+- `GET /ready`: uses the same response schema and additionally requires the database to answer a query. It returns 503 until storage, database, and configured Redis are healthy.
 - `scripts/blue-green-deploy.sh`: readiness gate, smoke checks, traffic switch, post-switch verification, auto-revert and rollback.
 - `scripts/tests/blue-green-deploy.test.sh`: end-to-end tests for the script, run in CI by `.github/workflows/blue-green-deploy.yml`.
 
@@ -20,20 +21,20 @@ This repository supports blue-green deployments for zero-downtime updates. Two p
    - `VITE_CONTRACT_ID`
    - `DEPLOYMENT_COLOR` (`blue` or `green`; the script uses it to check where traffic goes)
 3. Deploy the blue service first, then the green service.
-4. Use `/health` for liveness and `/ready` for readiness.
+4. Use `/livez` for liveness, `/health` for dependency status, and `/ready` for readiness.
 
 ## Deployment flow
 
 ```
 resolve colors ─► rollout done? ─► readiness gate ─► smoke checks ─► switch ─► verify ─► record state
-                  (kubernetes)     /health + /ready   HTTP + WS               │
+                  (kubernetes)     /health + /livez + /ready   HTTP + WS       │
                                    DB / Redis                                  └─ failed ─► auto-revert
 ```
 
 1. **Resolve colors.** The active color comes from `ACTIVE_COLOR`, or the live Service selector (in kubernetes mode), or the state file. That order is the precedence. The target defaults to the other color.
 2. **Readiness gate** (issue #1252). In kubernetes mode, the script first waits for `deployment/<prefix>-<target>` to finish rolling out. It then polls the candidate (`CANDIDATE_URL`) up to `HEALTH_ATTEMPTS` times, `HEALTH_INTERVAL` seconds apart. An attempt passes when all of these hold:
-   - `/health` answers, and
-   - `/ready` answers 200 with `dependencies.database.status == "ok"`, and
+   - `/livez` answers, and
+   - `/ready` answers 200 with `readiness.status == "ready"`, `dependencies.storage.status == "ok"`, and `dependencies.database.status == "ok"`, and
    - `dependencies.redis.status` is not `"error"` (with `REQUIRE_REDIS=true`, it must be `"ok"`), and
    - `service.deploymentColor` is the target color, when the service reports one.
 
@@ -126,9 +127,9 @@ LIVE_URL=https://api.example.com ./scripts/blue-green-deploy.sh
 | `ACTIVE_COLOR` / `TARGET_COLOR` | live selector or state file / the other color | Override color resolution |
 | `SWITCH_MODE` | `kubernetes` | `kubernetes` or `state-file` |
 | `HEALTH_ATTEMPTS` / `HEALTH_INTERVAL` / `HEALTH_TIMEOUT` | `30` / `10` s / `10` s | Readiness gate budget, per-request timeout |
-| `HEALTH_PATH` / `READY_PATH` | `/health` / `/ready` | Probe paths |
+| `HEALTH_PATH` / `READY_PATH` | `/livez` / `/ready` | Liveness and readiness probe paths |
 | `REQUIRE_REDIS` | `false` | Fail readiness when Redis is `not_configured` |
-| `SMOKE_PATHS` | `/health /ready /api/v1/rwa /api-docs.json` | Space-separated GET smoke set |
+| `SMOKE_PATHS` | `/health /livez /ready /api/v1/rwa /api-docs.json` | Space-separated GET smoke set |
 | `SKIP_WS_SMOKE` / `WS_URL` / `WS_PATH` / `WS_SMOKE_TIMEOUT_MS` | `false` / derived / `/ws` / `10000` | WebSocket smoke check |
 | `VERIFY_ATTEMPTS` / `VERIFY_INTERVAL` / `VERIFY_CONSECUTIVE` | `30` / `5` s / `5` | Post-switch verification |
 | `AUTO_ROLLBACK` | `true` | Revert when verification fails |

@@ -1,3 +1,5 @@
+import { healthResponseSchema } from './src/config/healthSchema.js';
+
 const options = {
   definition: {
     openapi: '3.0.0',
@@ -71,20 +73,7 @@ const options = {
           type: 'object',
           properties: { error: { type: 'string' } },
         },
-        HealthResponse: {
-          type: 'object',
-          properties: {
-            status: { type: 'string', example: 'ok' },
-            timestamp: { type: 'string', format: 'date-time' },
-            dependencies: {
-              type: 'object',
-              properties: {
-                storage: { type: 'object', properties: { status: { type: 'string' } } },
-                redis: { type: 'object', properties: { status: { type: 'string' } } },
-              },
-            },
-          },
-        },
+        HealthResponse: healthResponseSchema,
         PaginatedAssets: {
           type: 'object',
           properties: {
@@ -131,15 +120,45 @@ const options = {
       '/health': {
         get: {
           tags: ['Health'],
-          summary: 'Health check',
-          description: 'Returns the server status and dependency health.',
+          summary: 'Liveness and readiness health check',
+          description: 'Returns process liveness, dependency readiness, and build information. HTTP 503 indicates the service is not ready.',
           responses: {
             '200': {
-              description: 'Server is healthy',
+              description: 'All configured dependencies are healthy',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
             },
             '503': {
-              description: 'Dependency degraded (e.g. Redis unreachable)',
+              description: 'A required dependency is unavailable',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+            },
+          },
+        },
+      },
+      '/livez': {
+        get: {
+          tags: ['Health'],
+          summary: 'Liveness probe',
+          description: 'Returns the shared health response schema with process liveness. Always returns HTTP 200 while the process can serve requests.',
+          responses: {
+            '200': {
+              description: 'The process is alive',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+            },
+          },
+        },
+      },
+      '/ready': {
+        get: {
+          tags: ['Health'],
+          summary: 'Readiness health check',
+          description: 'Returns the same liveness, dependency readiness, and build information contract as /health.',
+          responses: {
+            '200': {
+              description: 'All configured dependencies are healthy',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+            },
+            '503': {
+              description: 'A required dependency is unavailable',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
             },
           },

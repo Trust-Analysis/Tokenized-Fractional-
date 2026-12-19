@@ -8,6 +8,8 @@
  */
 
 import { readFileSync, writeFileSync, existsSync } from 'fs';
+import fs from 'fs/promises';
+import { constants } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { DATA_FILE, WEBHOOK_DATA_FILE } from '../config.js';
@@ -21,6 +23,15 @@ const BACKEND_ROOT = join(__dirname, '..', '..');
 
 function getDataFile() {
   return join(BACKEND_ROOT, DATA_FILE);
+}
+
+export async function checkStorageHealth() {
+  try {
+    await fs.access(dirname(getDataFile()), constants.R_OK | constants.W_OK);
+    return { status: 'ok' };
+  } catch {
+    return { status: 'error', message: 'Data storage is not accessible' };
+  }
 }
 
 export function loadData() {
