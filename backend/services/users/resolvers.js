@@ -195,7 +195,9 @@ export const resolvers = {
 
       // Strict XSS prevention: sanitize every user-supplied string before it
       // is persisted. Rich-text fields (bio) are run through DOMPurify's
-      // HTML allowlist; plain-text fields are HTML-escaped.
+      // HTML allowlist. Plain-text fields are validated/normalised and stored
+      // raw (issue #1256); they are encoded on output for HTML/CSV contexts,
+      // and JSON responses need no extra encoding.
       const sanitizedInput = {};
       for (const [key, value] of Object.entries(input || {})) {
         if (typeof value !== 'string') {

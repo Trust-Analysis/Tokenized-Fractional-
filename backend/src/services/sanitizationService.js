@@ -1,15 +1,24 @@
 /**
  * Comprehensive Input Sanitization Service
  *
- * Handles XSS prevention, HTML allowlisting via DOMPurify, special character
- * encoding, injection heuristics (foundation for ML-based detection), and
- * audit logging.
+ * Handles HTML allowlisting via DOMPurify, plain-text validation, injection
+ * heuristics (foundation for ML-based detection), and audit logging.
  *
- * All user-generated string inputs are sanitized here BEFORE they are
- * persisted to the database, closing the common stored-XSS attack surface.
+ * Two kinds of string input, two rules (issue #1256):
+ *
+ *   Rich text (HTML)  sanitizeHtml(): DOMPurify allowlist; the stored value
+ *                     IS HTML and is rendered as HTML.
+ *   Plain text        sanitizeString(): validated and normalised, then stored
+ *                     RAW. It is never HTML-escaped on input. Escaping on
+ *                     input corrupted data (`Smith & Sons` became
+ *                     `Smith &amp; Sons`, then `&amp;amp;` on re-save, and
+ *                     URLs gained `&#x2F;`). Encode on output instead, for
+ *                     the output context: see src/utils/outputEncoding.js.
+ *
+ * Legacy rows escaped by the old behaviour are repaired by
+ * scripts/backfill-unescape-plain-text.js.
  */
 
-import validator from 'validator';
 import { performance } from 'perf_hooks';
 import { JSDOM } from 'jsdom';
 import createDOMPurify from 'dompurify';
@@ -24,6 +33,17 @@ const SANITIZATION_RULES = {
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
   },
 };
+
+// C0 controls except TAB/LF/CR, DEL, and C1 controls.
+const CONTROL_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
+// Bidirectional override/isolate controls (Trojan Source style spoofing).
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/g;
+
+/** Truncate to at most `max` code points without splitting a surrogate pair. */
+function truncateCodePoints(str, max) {
+  if (str.length <= max) return str;
+  return Array.from(str).slice(0, max).join('');
+}
 
 // Lazily initialise the DOMPurify instance. JSDOM provides the `window`
 // environment required by DOMPurify on the backend; it is created once and
@@ -87,19 +107,48 @@ export class SanitizationService {
   }
 
   /**
-   * Basic String Sanitization & Encoding
+   * Plain-text normalisation (issue #1256).
    *
-   * Used for plain-text fields that must not carry any HTML (URLs that are
-   * not intended to render as rich text, wallet addresses, IDs, etc).
+   * Used for plain-text fields: names, titles, URLs, wallet addresses, IDs.
+   * The result is the raw text, safe to store, and NOT HTML-escaped:
+   *   - Unicode NFC normalisation (one stored form per visible string),
+   *   - control characters removed (TAB, LF and CR are kept),
+   *   - bidi override/isolate characters removed,
+   *   - truncated to `maxLength` code points.
+   * `&`, `<`, `>` and quotes are preserved exactly; encode them when the
+   * value is written to an HTML or CSV context (src/utils/outputEncoding.js).
    */
   sanitizeString(input, maxLength = SANITIZATION_RULES.maxStringLength) {
     if (typeof input !== 'string') return input;
+    const cleaned = input.normalize('NFC').replace(CONTROL_CHARS, '').replace(BIDI_CONTROLS, '');
+    return truncateCodePoints(cleaned, maxLength);
+  }
 
-    // Length validation
-    const truncated = input.substring(0, maxLength);
-
-    // Encode special characters to prevent XSS in standard text fields
-    return validator.escape(truncated);
+  /**
+   * Validate (without changing) a plain-text value. Use this where a request
+   * should be rejected instead of silently cleaned.
+   *
+   * @returns {{ valid: boolean, errors: string[], value: string|undefined }}
+   *   errors: 'not_string' | 'empty' | 'too_long' | 'control_characters' | 'newlines'
+   *   value: the normalised value (sanitizeString) when valid.
+   */
+  validatePlainText(
+    input,
+    { maxLength = SANITIZATION_RULES.maxStringLength, allowNewlines = true, allowEmpty = true } = {},
+  ) {
+    if (typeof input !== 'string') return { valid: false, errors: ['not_string'], value: undefined };
+    const errors = [];
+    if (!allowEmpty && input.trim() === '') errors.push('empty');
+    if (Array.from(input).length > maxLength) errors.push('too_long');
+    if (new RegExp(CONTROL_CHARS.source).test(input) || new RegExp(BIDI_CONTROLS.source).test(input)) {
+      errors.push('control_characters');
+    }
+    if (!allowNewlines && /[\r\n]/.test(input)) errors.push('newlines');
+    return {
+      valid: errors.length === 0,
+      errors,
+      value: errors.length === 0 ? this.sanitizeString(input, maxLength) : undefined,
+    };
   }
 
   /**
@@ -124,7 +173,8 @@ export class SanitizationService {
    * any structured payload destined for the database.
    *
    * Strings that contain HTML markup are routed through DOMPurify
-   * (sanitizeHtml); all other strings are HTML-escaped plain text.
+   * (sanitizeHtml); all other strings are normalised plain text, stored raw
+   * (sanitizeString; not HTML-escaped, see issue #1256).
    */
   sanitizePayload(payload, vector = 'http') {
     const startTime = performance.now();

@@ -133,7 +133,7 @@ state-changing calls while leaving reads and balances intact.
 
 - [ ] Pause the marketplace using the contract's `pause` entrypoint (the admin
       UI's `PauseControl` component also exposes this). See
-      `contracts/src/lib.rs` for `pause` / `unpause` and, for a narrower
+      `contracts/src/governance.rs` for `pause` / `unpause` and, for a narrower
       surgical stop, the per-function `pause_function` / `unpause_function`.
 - [ ] If the incident is isolated to one function, prefer `pause_function` so
       unaffected features keep working.
@@ -371,7 +371,7 @@ npm --prefix frontend ci && npm --prefix frontend run build
 Contract pause/unpause is performed through the admin UI's `PauseControl`
 (with the admin wallet connected) or directly via the Soroban CLI against the
 `pause`, `unpause`, `pause_function` and `unpause_function` entrypoints in
-`contracts/src/lib.rs`.
+`contracts/src/governance.rs`.
 
 ### Related documents
 

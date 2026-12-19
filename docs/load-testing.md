@@ -27,7 +27,7 @@ The suite lives in [`load-test/`](../load-test):
 ## Architecture context (important)
 
 The order-matching engine lives **on-chain** in the Soroban smart contract
-(`contracts/src/lib.rs` — `place_sell_order`, `buy_from_order`, `buy_shares`).
+(`contracts/src/sales.rs` — `place_sell_order`, `buy_from_order`, `buy_shares`).
 The backend HTTP service (`backend/src`) does **not** match orders; it records
 trades and broadcasts them:
 
