@@ -155,3 +155,11 @@ cd backend
 npm run backup:verify                       # checksums of the latest backup
 BACKUP_DIR=/tmp/dr-test node restore.js --from-s3 <name>   # restore offsite copy
 ```
+
+The `Database Restore Drill` GitHub Actions workflow also downloads the latest
+PostgreSQL backup from S3, verifies its checksum against the backup manifest,
+restores it into an ephemeral PostgreSQL service, and checks for the expected
+application tables. It runs after the scheduled backup, daily, and on demand.
+This tests the SQL backup path; Render-managed point-in-time recovery must be
+rehearsed separately as described in
+[`terraform/postgres/README.md`](../terraform/postgres/README.md).

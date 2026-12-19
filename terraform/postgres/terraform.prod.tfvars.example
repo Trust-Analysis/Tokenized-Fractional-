@@ -1,0 +1,12 @@
+# Production defaults; review plan size and region against the deployed backend.
+name_prefix       = "rwa-marketplace"
+plan              = "pro_4gb"
+region            = "oregon"
+postgres_version  = "16"
+high_availability = true
+
+# database_name = "rwa_marketplace"
+# database_user = "rwa_user"
+# disk_size_gb  = 0
+# parameter_overrides = { max_connections = "200" }
+# ip_allow_list = []
