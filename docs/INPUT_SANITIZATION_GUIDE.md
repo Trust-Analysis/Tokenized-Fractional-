@@ -22,8 +22,38 @@ See [SQL Injection Prevention Guide](./SQL_INJECTION_PREVENTION.md) for full doc
 The `requireSanitization` middleware intercepts all incoming HTTP traffic.
 - It deeply traverses `req.body`, `req.query`, and `req.params`.
 - Strips `__proto__` and `constructor` to prevent **Prototype Pollution**.
-- Uses `validator.escape()` to neutralize HTML special characters `<, >, &, ', ", /`.
-- Enforces a maximum string length (default 10,000 chars) to prevent ReDoS or Buffer exhaustion.
+- HTML-shaped strings go through DOMPurify (`sanitizeHtml`) and are stored as allowlisted HTML.
+- Plain-text strings go through `sanitizeString`, which normalizes to NFC, strips control and bidi-override characters (tab, LF and CR are kept) and enforces a maximum length (default 10,000 code points). The text is then **stored raw**. It is not HTML-escaped (issue #1256, see below).
+
+### Plain text: store raw, encode on output (issue #1256)
+
+Until #1256 this middleware ran `validator.escape()` on every plain-text string before it was stored. That corrupted data:
+
+- `Smith & Sons` was stored as `Smith &amp; Sons`, and became `Smith &amp;amp; Sons` when the value was displayed in a form and saved again.
+- URLs gained `&#x2F;`.
+- Search queries containing `&` stopped matching.
+
+Escaping is an output concern, and the correct encoding depends on where the text is written. Use the helpers in `backend/src/utils/outputEncoding.js`:
+
+| Output context | What to do |
+| --- | --- |
+| JSON API response | Nothing. `JSON.stringify` is the encoder, and React escapes text when rendering. |
+| HTML built on the server | `encodeHtml(value)` |
+| CSV / spreadsheet export | `encodeCsvField(value)`: RFC 4180 quoting plus a guard against `=`/`+`/`-`/`@` formula injection |
+| Handlebars email templates | `{{value}}`, which escapes. Never use `{{{value}}}` for user data. |
+
+Use `sanitizationService.validatePlainText(value, { maxLength, allowNewlines, allowEmpty })` when a request should be rejected instead of silently cleaned.
+
+**Migrating existing data.** Values stored before #1256 still contain entities. Repair them with:
+
+```bash
+cd backend
+node scripts/backfill-unescape-plain-text.js                        # dry run: lists what would change
+node scripts/backfill-unescape-plain-text.js --apply                # writes; backs up each JSON store first
+node scripts/backfill-unescape-plain-text.js --apply --table webhooks:url,description
+```
+
+The script decodes only the entities `validator.escape` produced, including double encoding. It never touches strings that contain a literal `<` or `>` (DOMPurify rich text) or keys passed with `--skip-key` (default `bio`). Pass `--max-passes 1` to decode only one level, if users may legitimately have typed entity text such as `&amp;`. Database columns are migrated only when named with `--table`.
 
 ## 3. WebSocket & Non-HTTP Vectors
 For WebSocket events, use the `sanitizationService.sanitizePayload(message, 'websocket')` directly within the event listeners before processing the payload.
@@ -43,4 +73,4 @@ Hardening against ReDoS and false positives (issue #1257):
 - **ML Foundation:** The heuristic flags currently output boolean risks. This structured logging acts as the labeled dataset foundation for future Machine Learning-based injection anomaly detection.
 
 ## 5. Strict Mode
-By setting `STRICT_SANITIZATION=true` in `.env`, the middleware will automatically reject (HTTP 400) any payload that matches a heuristic injection signature, rather than just silently escaping it.
+By setting `STRICT_SANITIZATION=true` in `.env`, the middleware will automatically reject (HTTP 400) any payload that matches a heuristic injection signature, rather than only logging it.
