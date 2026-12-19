@@ -6,7 +6,7 @@ services:
     rootDir: backend
     buildCommand: npm install --production
     startCommand: npm start
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       # Pinned to match .nvmrc / .node-version and CI (node-version-file: '.nvmrc')
       - key: NODE_VERSION
@@ -55,7 +55,7 @@ services:
     rootDir: backend
     buildCommand: npm install --production
     startCommand: npm start
-    healthCheckPath: /health
+    healthCheckPath: /ready
     envVars:
       # Pinned to match .nvmrc / .node-version and CI (node-version-file: '.nvmrc')
       - key: NODE_VERSION

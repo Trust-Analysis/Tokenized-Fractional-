@@ -138,6 +138,7 @@ let adminConfigRoutes = null;
 let backupsRoutes = null;
 let oauthRoutes = null;
 let rateLimitAdminRoutes = null;
+let rateLimitAdminService = null;
 let timeWindowRoutes = null;
 let sqlGuardMiddleware = null;
 let federatedGraphQL = null;
@@ -221,8 +222,8 @@ export async function initializeApp() {
     oauthRoutes = createOAuthRouter(db, logger);
 
     // Setup Rate Limit Admin routes
-    const rateLimiterService = new RateLimiterService();
-    rateLimitAdminRoutes = createRateLimitAdminRoutes(rateLimiterService, adminAuth);
+    rateLimitAdminService = new RateLimiterService();
+    rateLimitAdminRoutes = createRateLimitAdminRoutes(rateLimitAdminService, adminAuth);
 
     // Setup Time Window routes
     const timeWindowService = new TimeWindowService(db, logger);
@@ -384,43 +385,6 @@ app.get(
   (_req, res) => res.json({ ok: true }),
 );
 
-// Health check
-app.get('/health', async (_req, res) => {
-  const deps = { storage: { status: 'ok' }, redis: { status: 'not_configured' } };
-
-  // Read REDIS_URL at request time so tests can set/unset it dynamically
-  const redisUrl = process.env.REDIS_URL || null;
-  if (redisUrl) {
-    try {
-      const Redis = (await import('ioredis')).default;
-      const pingClient = new Redis(redisUrl, {
-        lazyConnect: true,
-        connectTimeout: 2000,
-        maxRetriesPerRequest: 0,
-      });
-      await pingClient.connect();
-      await pingClient.ping();
-      pingClient.disconnect();
-      deps.redis = { status: 'ok' };
-    } catch {
-      deps.redis = { status: 'error', message: 'Redis configured but unreachable' };
-      return res
-        .status(503)
-        .json({ status: 'degraded', timestamp: new Date().toISOString(), dependencies: deps });
-    }
-  }
-
-  res.json({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    service: { name: SERVICE_NAME, deploymentColor: DEPLOYMENT_COLOR, buildId: BUILD_ID },
-    dependencies: deps,
-  });
-});
-
-/**
- * Ping the configured Redis. Resolves to { status: 'ok' | 'error' | 'not_configured' }.
- */
 async function pingRedisDependency() {
   const redisUrl = process.env.REDIS_URL || null;
   if (!redisUrl) return { status: 'not_configured' };
@@ -442,28 +406,46 @@ async function pingRedisDependency() {
   }
 }
 
-// Readiness gate (issue #1252). Unlike /health (liveness), /ready fails until
-// every hard dependency answers: the database must accept a query and, when
-// REDIS_URL is set, Redis must answer PING. blue-green-deploy.sh polls this on
-// the candidate color before it runs smoke checks and switches traffic.
-app.get('/ready', async (_req, res) => {
-  const [database, redis] = await Promise.all([
-    checkDatabaseHealth().then((r) =>
-      r.healthy
-        ? { status: 'ok', latencyMs: r.latencyMs }
-        : { status: 'error', message: r.error || r.status },
-    ),
+async function getHealthResponse(requireDatabase = false) {
+  const [storage, redis, databaseCheck] = await Promise.all([
+    dataService.checkStorageHealth(),
     pingRedisDependency(),
+    requireDatabase ? checkDatabaseHealth() : null,
   ]);
+  const database = databaseCheck
+    ? databaseCheck.healthy
+      ? { status: 'ok', latencyMs: databaseCheck.latencyMs }
+      : { status: 'error', message: databaseCheck.error || databaseCheck.status }
+    : null;
+  const ready = storage.status === 'ok'
+    && redis.status !== 'error'
+    && (!requireDatabase || database.status === 'ok');
 
-  const ready = database.status === 'ok' && redis.status !== 'error';
-  res.status(ready ? 200 : 503).json({
-    status: ready ? 'ready' : 'not_ready',
+  return {
+    status: ready ? 'ok' : 'degraded',
+    liveness: { status: 'alive' },
+    readiness: { status: ready ? 'ready' : 'not_ready' },
     timestamp: new Date().toISOString(),
     service: { name: SERVICE_NAME, deploymentColor: DEPLOYMENT_COLOR, buildId: BUILD_ID },
-    dependencies: { database, redis },
+    dependencies: {
+      storage,
+      ...(database ? { database } : {}),
+      redis,
+    },
+  };
+}
+
+function healthHandler(requireDatabase = false, livenessOnly = false) {
+  return (_req, res) => getHealthResponse(requireDatabase).then((health) => {
+    const statusCode = livenessOnly || health.readiness.status === 'ready' ? 200 : 503;
+    res.status(statusCode).json(health);
   });
-});
+}
+
+// All health probes share one response contract; only their status gates differ.
+app.get('/health', healthHandler());
+app.get('/livez', healthHandler(false, true));
+app.get('/ready', healthHandler(true));
 
 // Mount versioned router and backward-compatible alias
 app.use('/api/v1', v1);
@@ -785,6 +767,11 @@ app.use(problemDetailsErrorHandler());
  * Cleanup function to close resources
  */
 export async function closeApp() {
+  if (rateLimitAdminService) {
+    rateLimitAdminService.destroy();
+    rateLimitAdminService = null;
+    rateLimitAdminRoutes = null;
+  }
   await closeRedisLimiter();
   await closeEndpointLimiter();
   await closeIPAccessControl();

@@ -4,7 +4,7 @@
 #
 # Phases
 #   1. Resolve colors (env, live Service selector, or state file).
-#   2. Readiness gate on the CANDIDATE: poll /health then /ready until the
+#   2. Readiness gate on the CANDIDATE: poll /livez then /ready until the
 #      database (and Redis, when configured) report ok. Attempts and interval
 #      are configurable; defaults allow ~5 minutes for a cold start.
 #   3. Smoke checks on the CANDIDATE: a set of HTTP GETs plus a WebSocket
@@ -34,7 +34,7 @@ DRY_RUN="${DRY_RUN:-false}"                   # true: gate + smoke only, no swit
 # HEALTH_URL is still accepted for backwards compatibility.
 HEALTH_URL="${HEALTH_URL:-}"
 CANDIDATE_URL="${CANDIDATE_URL:-${HEALTH_URL%/health}}"
-HEALTH_PATH="${HEALTH_PATH:-/health}"
+HEALTH_PATH="${HEALTH_PATH:-/livez}"
 READY_PATH="${READY_PATH:-/ready}"
 LIVE_URL="${LIVE_URL:-}"                      # public base URL behind the switch
 
@@ -45,7 +45,7 @@ HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-10}"
 REQUIRE_REDIS="${REQUIRE_REDIS:-false}"       # true: redis must be "ok", not "not_configured"
 
 # Smoke checks (issue #1252).
-SMOKE_PATHS="${SMOKE_PATHS:-/health /ready /api/v1/rwa /api-docs.json}"
+SMOKE_PATHS="${SMOKE_PATHS:-/health /livez /ready /api/v1/rwa /api-docs.json}"
 SKIP_WS_SMOKE="${SKIP_WS_SMOKE:-false}"
 WS_PATH="${WS_PATH:-/ws}"
 WS_SMOKE_TIMEOUT_MS="${WS_SMOKE_TIMEOUT_MS:-10000}"

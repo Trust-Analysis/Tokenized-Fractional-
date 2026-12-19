@@ -5,7 +5,7 @@ const MAX_IN_MEMORY_ENTRIES = 1000;
 
 export function createAuditLogService(db = null) {
   const inMemoryLogs = [];
-  const useDb = db && typeof db.insert === 'function';
+  const useDb = typeof db === 'function';
 
   async function logAction(action, userId, details = {}, req = null) {
     const entry = {

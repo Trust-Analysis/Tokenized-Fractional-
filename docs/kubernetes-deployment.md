@@ -204,7 +204,8 @@ Both Deployments configure liveness and readiness probes:
 
 | Service | Endpoint | Notes |
 |---|---|---|
-| Backend | `GET /health` | Returns 200 when the Express server is ready |
+| Backend liveness | `GET /health` | Shared health schema; `liveness.status` is `alive`, with storage and Redis status included |
+| Backend readiness | `GET /ready` | Returns 200 only when storage, database, and configured Redis are healthy |
 | Frontend | `GET /` | Checks the nginx static file server |
 
 ## Resource Limits

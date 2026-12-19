@@ -3,11 +3,19 @@
  * Manages soft delete queries, restoration/recovery, audit logging, 
  * and automated retention cleanup jobs.
  */
+import { createAuditLogService } from './auditLogService.js';
+
+export const RETENTION_POLICIES = Object.freeze({
+  assets: 30,
+  api_keys: 90,
+  transactions: 365,
+});
 
 export class SoftDeleteService {
-  constructor(db, logger) {
+  constructor(db, logger, options = {}) {
     this.db = db;
     this.logger = logger || console;
+    this.auditLog = options.auditLog || createAuditLogService(db);
   }
 
   /**
@@ -57,19 +65,34 @@ export class SoftDeleteService {
     return { success: true, id, restored: true };
   }
 
-  /**
-   * Automated cleanup job: Permanently delete records exceeding retention policy (e.g. 30 days)
-   */
-  async runRetentionCleanup(tableName, retentionDays = 30) {
+  /** Permanently delete eligible soft-deleted records under the table's policy. */
+  async runRetentionCleanup(tableName) {
+    const retentionDays = RETENTION_POLICIES[tableName];
+    if (!retentionDays) {
+      throw new Error(`Retention cleanup is not allowed for table: ${tableName}`);
+    }
+
     const thresholdDate = new Date();
     thresholdDate.setDate(thresholdDate.getDate() - retentionDays);
 
-    const deletedCount = await this.db(tableName)
+    let query = this.db(tableName)
       .whereNotNull('deleted_at')
-      .where('deleted_at', '<', thresholdDate.toISOString())
-      .del();
+      .where('deleted_at', '<', thresholdDate.toISOString());
 
-    this.logger.info({ tableName, retentionDays, purgedCount: deletedCount }, 'Retention cleanup completed');
+    if (await this.db.schema.hasColumn(tableName, 'legal_hold')) {
+      query = query.where((builder) => {
+        builder.where('legal_hold', false).orWhereNull('legal_hold');
+      });
+    }
+
+    const deletedCount = await query.del();
+
+    const auditDetails = { tableName, retentionDays, purgedCount: deletedCount };
+    if (this.auditLog) {
+      await this.auditLog.logAction('retention.cleanup', 'system', auditDetails);
+    }
+
+    this.logger.info(auditDetails, 'Retention cleanup completed');
     return { tableName, purgedCount: deletedCount };
   }
 }
