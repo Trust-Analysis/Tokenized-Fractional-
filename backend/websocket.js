@@ -8,6 +8,35 @@ import { WebSocketServer } from 'ws';
 import { logger } from './src/services/logger.js';
 import { websocketDLQService } from './src/services/websocketDLQService.js';
 import { WebSocketRedisAdapter } from './websocketRedisAdapter.js';
+import {
+  WsConnectionRateLimiter,
+  getWsRateLimitConfig,
+  RATE_LIMIT_VERDICT,
+  WS_RATE_LIMIT_CLOSE_CODE,
+  WS_RATE_LIMIT_CLOSE_REASON,
+} from './src/services/wsRateLimiter.js';
+
+/**
+ * Close codes the server uses when it ends a connection itself.
+ * 1008 = Policy Violation, 1001 = Going Away (RFC 6455).
+ */
+export const WS_CLOSE_CODES = {
+  RATE_LIMITED: WS_RATE_LIMIT_CLOSE_CODE,
+  SERVER_SHUTDOWN: 1001,
+};
+
+/** Default heartbeat period (issue #1249). A socket that misses one full
+ *  period without answering a protocol-level ping is terminated. */
+export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 30_000;
+
+/** Minimum gap between rate-limit warnings sent to one client, so a flood
+ *  is not answered with an equal flood of warnings. */
+const RATE_LIMIT_WARNING_INTERVAL_MS = 1_000;
+
+function readHeartbeatInterval(env = process.env) {
+  const n = Number(env.WS_HEARTBEAT_INTERVAL_MS);
+  return Number.isFinite(n) && n > 0 ? n : DEFAULT_WS_HEARTBEAT_INTERVAL_MS;
+}
 
 /**
  * Event types for WebSocket communication
@@ -22,6 +51,7 @@ export const WS_EVENT_TYPES = {
   MARKETPLACE_UNPAUSED: 'marketplace_unpaused',
   CONNECTION_ESTABLISHED: 'connection_established',
   SUBSCRIPTION_CONFIRMED: 'subscription_confirmed',
+  RATE_LIMITED: 'rate_limited',
   ERROR: 'error',
 };
 
@@ -30,12 +60,33 @@ export const WS_EVENT_TYPES = {
  * Enhanced with DLQ for message reliability and sequence tracking
  */
 export class WebSocketManager {
-  constructor() {
+  /**
+   * @param {Object} [options]
+   * @param {Object} [options.rateLimit] - Overrides for the per-connection
+   *   token bucket (see getWsRateLimitConfig). Issue #1250.
+   * @param {number} [options.heartbeatIntervalMs] - Protocol ping period.
+   *   Issue #1249.
+   * @param {() => number} [options.now] - Clock, injectable for tests.
+   */
+  constructor(options = {}) {
     this.wss = null;
-    this.clients = new Map(); // Map of clientId -> { ws, subscriptions: Set, lastSeqId: Map }
+    // Map of clientId -> { ws, subscriptions, lastSeqId, rateLimiter, isAlive }
+    this.clients = new Map();
     this.subscriptions = new Map(); // Map of topic -> Set of clientIds
     this.clientLastSeqId = new Map(); // Map of clientId -> Map<channel, lastSeqId>
     this.redisAdapter = null; // Optional Redis Pub/Sub adapter (Issue #593)
+
+    this.now = options.now || Date.now;
+    this.rateLimitConfig = { ...getWsRateLimitConfig(), ...(options.rateLimit || {}) };
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs || readHeartbeatInterval();
+    this.heartbeatTimer = null;
+
+    // Cumulative counters, read by metricsService on scrape.
+    this.counters = {
+      rateLimitedFrames: 0,
+      rateLimitDisconnects: 0,
+      heartbeatTerminations: 0,
+    };
   }
 
   /**
@@ -45,60 +96,219 @@ export class WebSocketManager {
     this.wss = new WebSocketServer({ server, path: '/ws' });
 
     this.wss.on('connection', (ws) => {
-      const clientId = this.generateClientId();
-      logger.info({ clientId }, 'WebSocket client connected');
+      this.registerConnection(ws);
+    });
 
-      const client = {
-        ws,
-        subscriptions: new Set(),
-        clientId,
-        lastSeqId: new Map(), // Track last sequence ID per channel
-      };
+    this.wss.on('close', () => {
+      this.stopHeartbeat();
+    });
 
-      this.clients.set(clientId, client);
-      this.clientLastSeqId.set(clientId, new Map());
+    this.startHeartbeat();
 
-      // Send connection confirmation
+    logger.info(
+      { heartbeatIntervalMs: this.heartbeatIntervalMs, rateLimit: this.rateLimitConfig },
+      'WebSocket server initialized at /ws',
+    );
+    return this.wss;
+  }
+
+  /**
+   * Register a newly accepted socket: client record, rate limiter, heartbeat
+   * state and event handlers. Split out of initialize() so tests can drive it
+   * directly. Returns the generated clientId.
+   */
+  registerConnection(ws) {
+    const clientId = this.generateClientId();
+    logger.info({ clientId }, 'WebSocket client connected');
+
+    const client = {
+      ws,
+      subscriptions: new Set(),
+      clientId,
+      lastSeqId: new Map(), // Track last sequence ID per channel
+      rateLimiter: new WsConnectionRateLimiter(this.rateLimitConfig, this.now),
+      lastRateLimitWarningAt: Number.NEGATIVE_INFINITY,
+      isAlive: true, // set false on each heartbeat tick, back to true on pong
+    };
+
+    this.clients.set(clientId, client);
+    this.clientLastSeqId.set(clientId, new Map());
+
+    // Send connection confirmation
+    this.send(ws, {
+      type: WS_EVENT_TYPES.CONNECTION_ESTABLISHED,
+      clientId,
+      timestamp: new Date().toISOString(),
+    });
+
+    ws.on('pong', () => {
+      const current = this.clients.get(clientId);
+      if (current) current.isAlive = true;
+    });
+
+    ws.on('message', (data) => {
+      this.handleMessage(clientId, data);
+    });
+
+    ws.on('close', () => {
+      this.handleDisconnect(clientId);
+    });
+
+    ws.on('error', (error) => {
+      logger.error({ clientId, error: error.message }, 'WebSocket error');
       this.send(ws, {
-        type: WS_EVENT_TYPES.CONNECTION_ESTABLISHED,
-        clientId,
+        type: WS_EVENT_TYPES.ERROR,
+        message: 'WebSocket error occurred',
         timestamp: new Date().toISOString(),
-      });
-
-      ws.on('message', (data) => {
-        this.handleMessage(clientId, data);
-      });
-
-      ws.on('close', () => {
-        this.handleDisconnect(clientId);
-      });
-
-      ws.on('error', (error) => {
-        logger.error({ clientId, error: error.message }, 'WebSocket error');
-        this.send(ws, {
-          type: WS_EVENT_TYPES.ERROR,
-          message: 'WebSocket error occurred',
-          timestamp: new Date().toISOString(),
-        });
       });
     });
 
-    logger.info('WebSocket server initialized at /ws');
-    return this.wss;
+    return clientId;
+  }
+
+  /**
+   * Start the protocol-level heartbeat (issue #1249). On every tick, any
+   * client that has not answered the previous ping with a pong is terminated
+   * and removed from every client/topic set; the rest are marked not-alive
+   * and pinged again. Idempotent.
+   */
+  startHeartbeat(intervalMs = this.heartbeatIntervalMs) {
+    if (this.heartbeatTimer) return;
+    this.heartbeatIntervalMs = intervalMs;
+    this.heartbeatTimer = setInterval(() => this.runHeartbeat(), intervalMs);
+    // Never keep the process alive just for the heartbeat.
+    if (typeof this.heartbeatTimer.unref === 'function') this.heartbeatTimer.unref();
+  }
+
+  stopHeartbeat() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  /**
+   * Terminate a socket that failed the heartbeat and drop it from all registries.
+   */
+  reapStaleClient(clientId, client, reason) {
+    logger.warn({ clientId, reason }, 'Terminating unresponsive WebSocket client');
+    try {
+      client.ws.terminate();
+    } catch (error) {
+      logger.error({ clientId, error: error.message }, 'Failed to terminate stale WebSocket');
+    }
+    this.handleDisconnect(clientId);
+    this.counters.heartbeatTerminations += 1;
+  }
+
+  /**
+   * One heartbeat sweep. Returns the clientIds that were terminated.
+   */
+  runHeartbeat() {
+    const terminated = [];
+
+    // Snapshot first: reaping mutates this.clients.
+    for (const [clientId, client] of Array.from(this.clients.entries())) {
+      if (!client.isAlive) {
+        this.reapStaleClient(clientId, client, 'missed_heartbeat');
+        terminated.push(clientId);
+        continue;
+      }
+
+      client.isAlive = false;
+      try {
+        client.ws.ping();
+      } catch (error) {
+        // A socket that cannot even be pinged is gone; reap it now.
+        this.reapStaleClient(clientId, client, `ping_failed: ${error.message}`);
+        terminated.push(clientId);
+      }
+    }
+
+    return terminated;
+  }
+
+  /**
+   * Apply the per-connection token bucket to one incoming frame (issue #1250).
+   * Returns true when the frame may be processed.
+   */
+  enforceRateLimit(clientId, client) {
+    const verdict = client.rateLimiter ? client.rateLimiter.consume(1) : RATE_LIMIT_VERDICT.ALLOW;
+
+    if (verdict === RATE_LIMIT_VERDICT.ALLOW) return true;
+
+    this.counters.rateLimitedFrames += 1;
+
+    if (verdict === RATE_LIMIT_VERDICT.DISCONNECT) {
+      this.disconnectForRateLimit(clientId, client);
+      return false;
+    }
+
+    const violations = client.rateLimiter.recentViolations;
+    const now = this.now();
+    if (now - client.lastRateLimitWarningAt >= RATE_LIMIT_WARNING_INTERVAL_MS) {
+      client.lastRateLimitWarningAt = now;
+      this.send(client.ws, {
+        type: WS_EVENT_TYPES.RATE_LIMITED,
+        code: 'RATE_LIMITED',
+        message: 'Too many messages; frame dropped',
+        violations,
+        maxViolations: this.rateLimitConfig.maxViolations,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    logger.warn({ clientId, violations }, 'WebSocket frame rate-limited');
+    return false;
+  }
+
+  /**
+   * Close a repeat offender with an explicit code/reason and drop it from all
+   * registries straight away, without waiting for the close handshake.
+   */
+  disconnectForRateLimit(clientId, client) {
+    logger.warn(
+      { clientId, violations: client.rateLimiter.recentViolations },
+      'WebSocket client exceeded rate-limit violations; disconnecting',
+    );
+    this.send(client.ws, {
+      type: WS_EVENT_TYPES.ERROR,
+      code: 'RATE_LIMIT_DISCONNECT',
+      message: 'Disconnected for repeatedly exceeding the message rate limit',
+      timestamp: new Date().toISOString(),
+    });
+    try {
+      client.ws.close(WS_CLOSE_CODES.RATE_LIMITED, WS_RATE_LIMIT_CLOSE_REASON);
+    } catch (error) {
+      logger.error({ clientId, error: error.message }, 'Failed to close rate-limited WebSocket');
+      try {
+        client.ws.terminate();
+      } catch {
+        // already closed
+      }
+    }
+    this.counters.rateLimitDisconnects += 1;
+    this.handleDisconnect(clientId);
   }
 
   /**
    * Handle incoming messages from clients
    */
   handleMessage(clientId, data) {
+    const client = this.clients.get(clientId);
+
+    if (!client) {
+      logger.warn({ clientId }, 'Received message from unknown client');
+      return;
+    }
+
+    // Any inbound traffic proves the peer is alive.
+    client.isAlive = true;
+
+    // Rate-limit before parsing so malformed floods are throttled too.
+    if (!this.enforceRateLimit(clientId, client)) return;
+
     try {
       const message = JSON.parse(data);
-      const client = this.clients.get(clientId);
-
-      if (!client) {
-        logger.warn({ clientId }, 'Received message from unknown client');
-        return;
-      }
 
       switch (message.action) {
         case 'subscribe':
@@ -138,6 +348,7 @@ export class WebSocketManager {
       }
     }
 
+    client.subscriptions.clear();
     this.clients.delete(clientId);
     this.clientLastSeqId.delete(clientId);
     logger.info({ clientId }, 'WebSocket client disconnected');
@@ -454,14 +665,25 @@ export class WebSocketManager {
    */
   getStats() {
     return {
-      connectedClients: this.clients.size,
+      connectedClients: this.getConnectedClientCount(),
       activeTopics: this.subscriptions.size,
       totalSubscriptions: Array.from(this.subscriptions.values()).reduce(
         (sum, set) => sum + set.size,
         0
       ),
       redisConnected: this.redisAdapter ? this.redisAdapter.connected : false,
+      rateLimitedFrames: this.counters.rateLimitedFrames,
+      rateLimitDisconnects: this.counters.rateLimitDisconnects,
+      heartbeatTerminations: this.counters.heartbeatTerminations,
     };
+  }
+
+  /**
+   * Live connected-client count (issue #1249). Accurate because both the
+   * heartbeat and the rate-limit paths remove clients synchronously.
+   */
+  getConnectedClientCount() {
+    return this.clients.size;
   }
 
   /**
@@ -475,6 +697,7 @@ export class WebSocketManager {
    * Close WebSocket server
    */
   async close() {
+    this.stopHeartbeat();
     if (this.redisAdapter) {
       await this.redisAdapter.close();
       this.redisAdapter = null;
