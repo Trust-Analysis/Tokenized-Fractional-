@@ -6,13 +6,11 @@
  */
 
 import { Router } from 'express';
-import { randomUUID } from 'crypto';
 import multer from 'multer';
 import { adminAuth } from '../middleware/auth.js';
 import { writeLimiter } from '../middleware/rateLimiter.js';
 import {
   loadData, saveData,
-  loadWebhooks, saveWebhooks,
   buildSearchIndex, scoreSearch, syncSearchIndex,
 } from '../services/dataService.js';
 import { fireWebhooks } from '../services/webhookService.js';
@@ -29,7 +27,6 @@ import { storeMetadataCidOnContract } from '../services/sorobanMetadataService.j
 import {
   validateContractId,
   validateRwaBody,
-  validateWebhookBody,
   isValidContractId,
   INVALID_CONTRACT_ID_MESSAGE,
 } from '../validators/rwaValidator.js';
@@ -54,8 +51,6 @@ const upload = multer({
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function cacheKey(contractId) { return `rwa:${contractId}`; }
 function isApproved(asset) { return !asset.status || asset.status === ASSET_STATUS.APPROVED; }
-function generateWebhookId() { return 'wh_' + randomUUID().replace(/-/g, '').slice(0, 16); }
-
 export const v1 = Router();
 
 // ── Static news data ──────────────────────────────────────────────────────────
@@ -844,62 +839,3 @@ v1.get('/news', (_req, res) => {
   res.json(NEWS_STORAGE);
 });
 
-// ── Webhook CRUD (admin only) ─────────────────────────────────────────────────
-
-v1.get('/webhooks', adminAuth, (req, res) => {
-  res.json(Object.values(loadWebhooks()));
-});
-
-v1.post('/webhooks', adminAuth, writeLimiter, (req, res) => {
-  const error = validateWebhookBody(req.body);
-  if (error) return res.status(400).json({ error });
-
-  const id  = generateWebhookId();
-  const now = new Date().toISOString();
-  const webhooks = loadWebhooks();
-  webhooks[id] = {
-    id,
-    url:           req.body.url,
-    events:        req.body.events,
-    secret:        req.body.secret || '',
-    active:        req.body.active !== false,
-    createdAt:     now,
-    updatedAt:     now,
-    lastSuccessAt: null,
-    lastFailureAt: null,
-    failureCount:  0,
-  };
-  saveWebhooks(webhooks);
-  req.log?.info({ webhookId: id, url: req.body.url }, 'Webhook created');
-  res.status(201).json(webhooks[id]);
-});
-
-v1.get('/webhooks/:id', adminAuth, (req, res) => {
-  const webhooks = loadWebhooks();
-  const wh = webhooks[req.params.id];
-  if (!wh) return res.status(404).json({ error: 'Webhook not found' });
-  res.json(wh);
-});
-
-v1.patch('/webhooks/:id', adminAuth, writeLimiter, (req, res) => {
-  const webhooks = loadWebhooks();
-  const wh = webhooks[req.params.id];
-  if (!wh) return res.status(404).json({ error: 'Webhook not found' });
-
-  ['url', 'events', 'secret', 'active'].forEach(f => {
-    if (f in req.body && req.body[f] !== undefined) wh[f] = req.body[f];
-  });
-  wh.updatedAt = new Date().toISOString();
-  saveWebhooks(webhooks);
-  req.log?.info({ webhookId: req.params.id }, 'Webhook updated');
-  res.json(wh);
-});
-
-v1.delete('/webhooks/:id', adminAuth, writeLimiter, (req, res) => {
-  const webhooks = loadWebhooks();
-  if (!webhooks[req.params.id]) return res.status(404).json({ error: 'Webhook not found' });
-  delete webhooks[req.params.id];
-  saveWebhooks(webhooks);
-  req.log?.info({ webhookId: req.params.id }, 'Webhook deleted');
-  res.json({ message: 'Webhook deleted', id: req.params.id });
-});
