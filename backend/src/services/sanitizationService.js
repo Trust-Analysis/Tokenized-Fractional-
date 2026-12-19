@@ -4,6 +4,23 @@
  * Handles HTML allowlisting via DOMPurify, plain-text validation, injection
  * heuristics (foundation for ML-based detection), and audit logging.
  *
+ * ReDoS / false-positive hardening (issue #1257):
+ * - Every string is capped to `maxStringLength` BEFORE any pattern or
+ *   DOMPurify work, so a 1 MB request body costs the same as a 10 KB one.
+ * - XSS detection no longer uses backtracking regexes such as
+ *   `<script.*?>.*?<\/script>`. Markup is parsed by DOMPurify, and a string is
+ *   flagged only when DOMPurify actually had to remove a dangerous element,
+ *   an event-handler attribute or a script URL. Prose that merely mentions
+ *   "onload=" or "<script>" as text stays unflagged.
+ * - The remaining SQL signatures use bounded quantifiers only, and require
+ *   SQL structure (`UNION SELECT`, `'; DROP TABLE`, `' OR 1=1`) instead of
+ *   a lone keyword, so "please select a plan" is not an injection.
+ * - MongoDB operator checks (`$where`, `$ne`, `$gt`, `$regex`) were removed:
+ *   the store is PostgreSQL behind parameterised Knex queries, where those
+ *   strings are inert data, and flagging them rejected legitimate values.
+ *
+ * All user-generated string inputs are sanitized here BEFORE they are
+ * persisted to the database, closing the common stored-XSS attack surface.
  * Two kinds of string input, two rules (issue #1256):
  *
  *   Rich text (HTML)  sanitizeHtml(): DOMPurify allowlist; the stored value
@@ -25,6 +42,7 @@ import createDOMPurify from 'dompurify';
 
 // Sanitization Rule Configuration
 const SANITIZATION_RULES = {
+  // Hard cap applied before any pattern matching or DOMPurify parsing.
   maxStringLength: 10000,
   allowlistedTags: ['b', 'i', 'em', 'strong', 'a', 'p', 'br', 'ul', 'li', 'ol'],
   allowlistedAttributes: ['href', 'title', 'target'],
@@ -78,6 +96,46 @@ function getDOMPurify() {
   return purify;
 }
 
+/**
+ * Elements whose removal by DOMPurify indicates an attempted script injection
+ * (as opposed to harmless markup such as <div> that is simply not allowlisted).
+ */
+const DANGEROUS_ELEMENTS = new Set([
+  'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet',
+  'base', 'meta', 'link', 'style', 'form', 'svg', 'math', 'template',
+]);
+
+/** Attributes that carry URLs; their removal means a blocked script URL. */
+const URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'formaction', 'xlink:href', 'srcdoc', 'data']);
+
+/**
+ * Bounded, non-nested SQL signatures. Each quantifier has a small fixed upper
+ * bound and no group can match the same text two ways, so matching is linear
+ * in the (already capped) input length.
+ */
+const SQL_SIGNATURES = [
+  /\bunion\s{1,20}(?:all\s{1,20})?select\b/i,
+  /;\s{0,20}(?:drop\s{1,20}(?:table|database|schema)|truncate\s{1,20}table|delete\s{1,20}from|insert\s{1,20}into|alter\s{1,20}table)\b/i,
+  /['"]\s{0,10}(?:or|and)\s{0,10}['"]?\d{1,10}['"]?\s{0,10}=\s{0,10}['"]?\d{1,10}/i,
+  /['"]\s{0,10}(?:--|\/\*)/,
+  /\b(?:pg_sleep|sleep|benchmark|waitfor\s{1,10}delay)\s{0,5}\(\s{0,5}['"]?\d/i,
+];
+
+/** A whole value that is a script URL (e.g. an imageUrl field). Anchored. */
+const SCRIPT_URL = /^[\s\u0000-\u001f]{0,32}(?:javascript|vbscript)\s{0,8}:|^\s{0,32}data\s{0,8}:\s{0,8}text\/html/i;
+
+/**
+ * Cheap "contains markup" test. `[^<>]*` cannot cross another "<", so every
+ * character is examined at most twice: linear, unlike `<[a-z/][^>]*>`, which
+ * is quadratic on input such as "<a<a<a<a...".
+ */
+const LOOKS_LIKE_HTML = /<[a-z/!][^<>]*>/i;
+
+/** Truncate to the configured cap before any further processing. */
+function capLength(input, max = SANITIZATION_RULES.maxStringLength) {
+  return input.length > max ? input.slice(0, max) : input;
+}
+
 export class SanitizationService {
   constructor(logger) {
     this.logger = logger || console;
@@ -93,7 +151,7 @@ export class SanitizationService {
   sanitizeHtml(input, options = {}) {
     if (typeof input !== 'string') return input;
 
-    const truncated = input.substring(0, SANITIZATION_RULES.maxStringLength);
+    const truncated = capLength(input);
     const purify = getDOMPurify();
 
     const result = purify.sanitize(truncated, {
@@ -124,6 +182,11 @@ export class SanitizationService {
     return truncateCodePoints(cleaned, maxLength);
   }
 
+    // Length validation
+    const truncated = capLength(input, maxLength);
+
+    // Encode special characters to prevent XSS in standard text fields
+    return validator.escape(truncated);
   /**
    * Validate (without changing) a plain-text value. Use this where a request
    * should be rejected instead of silently cleaned.
@@ -152,20 +215,58 @@ export class SanitizationService {
   }
 
   /**
+   * Did DOMPurify have to remove something executable from `input`?
+   *
+   * Uses the same allowlist as sanitizeHtml and inspects DOMPurify.removed,
+   * so detection follows the real HTML parser instead of a regex guess.
+   */
+  detectXss(input) {
+    if (typeof input !== 'string') return false;
+    const value = capLength(input);
+    if (SCRIPT_URL.test(value)) return true;
+    if (!value.includes('<')) return false;
+
+    const purify = getDOMPurify();
+    purify.sanitize(value, {
+      ALLOWED_TAGS: SANITIZATION_RULES.allowlistedTags,
+      ALLOWED_ATTR: SANITIZATION_RULES.allowlistedAttributes,
+    });
+
+    const isDangerousAttribute = (attr) => {
+      const name = String(attr?.name || '').toLowerCase();
+      if (name.startsWith('on')) return true;
+      return URL_ATTRIBUTES.has(name) && SCRIPT_URL.test(String(attr.value || ''));
+    };
+
+    return (purify.removed || []).some((entry) => {
+      if (entry.attribute) return isDangerousAttribute(entry.attribute);
+      if (entry.element) {
+        const el = entry.element;
+        if (DANGEROUS_ELEMENTS.has(String(el.nodeName || '').toLowerCase())) return true;
+        // A non-allowlisted element (e.g. <img>) is removed whole, so its
+        // attributes never appear as separate entries: inspect them here.
+        return Array.from(el.attributes || []).some(isDangerousAttribute);
+      }
+      return false;
+    });
+  }
+
+  /** Structural SQL injection signatures (bounded, linear-time). */
+  detectSqlInjection(input) {
+    if (typeof input !== 'string') return false;
+    const value = capLength(input);
+    return SQL_SIGNATURES.some((re) => re.test(value));
+  }
+
+  /**
    * Heuristic/ML-Foundation Injection Detection
-   * Analyzes payloads for SQLi, XSS, or NoSQL injection signatures.
+   * Analyzes payloads for SQLi and XSS signatures. The input is capped to
+   * `maxStringLength` first, so cost is bounded regardless of payload size.
    */
   detectInjection(input) {
     if (typeof input !== 'string') return false;
-
-    // Heuristic signatures (Foundation for ML model feature extraction)
-    const sqlInjectionPatterns = /(\b(SELECT|UPDATE|DELETE|INSERT|DROP|UNION)\b)|(['"]\s*OR\s*['"]\d['"]\s*=\s*['"]\d)/i;
-    const xssPatterns = /(<script.*?>.*?<\/script>)|(javascript:)|(onerror=)|(onload=)/i;
-    const noSqlPatterns = /(\$where)|(\$ne)|(\$gt)|(\$regex)/i;
-
-    return sqlInjectionPatterns.test(input) ||
-           xssPatterns.test(input) ||
-           noSqlPatterns.test(input);
+    const value = capLength(input);
+    return this.detectSqlInjection(value) || this.detectXss(value);
   }
 
   /**
@@ -180,18 +281,18 @@ export class SanitizationService {
     const startTime = performance.now();
     let isSuspicious = false;
 
-    const looksLikeHtml = (str) => /<[a-z/][^>]*>/i.test(str);
-
     const sanitizeRecursive = (obj) => {
       if (obj === null || obj === undefined) return obj;
 
       if (typeof obj === 'string') {
-        if (this.detectInjection(obj)) {
+        // Cap first: nothing below ever sees more than maxStringLength chars.
+        const value = capLength(obj);
+        if (this.detectInjection(value)) {
           isSuspicious = true;
-          this.logger.warn({ vector, payloadSnippet: obj.substring(0, 50) }, 'Suspicious injection signature detected');
+          this.logger.warn({ vector, payloadSnippet: value.substring(0, 50) }, 'Suspicious injection signature detected');
         }
         // Route HTML-shaped strings through DOMPurify to neutralise stored XSS.
-        return looksLikeHtml(obj) ? this.sanitizeHtml(obj) : this.sanitizeString(obj);
+        return LOOKS_LIKE_HTML.test(value) ? this.sanitizeHtml(value) : this.sanitizeString(value);
       }
 
       if (Array.isArray(obj)) {

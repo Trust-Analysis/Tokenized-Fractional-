@@ -23,6 +23,18 @@ import { Router } from 'express';
 import { validateContractId } from '../validators/rwaValidator.js';
 import { loadData, saveData } from '../services/dataService.js';
 import { cacheDel } from '../../cache.js';
+import { QueryValidationError } from '../validators/dateRangeValidator.js';
+import { onBackgroundError } from '../utils/backgroundTask.js';
+
+/**
+ * Send a 400 for invalid query input (issue #1258) instead of letting it reach
+ * the database and come back as a 500. Returns true when handled.
+ */
+function sendQueryValidationError(res, error) {
+  if (!(error instanceof QueryValidationError)) return false;
+  res.status(400).json({ error: error.message, code: error.code, field: error.field });
+  return true;
+}
 
 /**
  * Factory function to create time window routes
@@ -124,7 +136,10 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       500:
    *         description: Internal server error
    */
-  router.get('/:contractId/:windowId', (req, res) => {
+  router.get('/:contractId/:windowId', (req, res, next) => {
+    // "events" is the asset-wide events endpoint declared further down; without
+    // this it was shadowed by this route and unreachable.
+    if (req.params.windowId === 'events') return next();
     try {
       const { contractId, windowId } = req.params;
       if (!validateContractId(contractId)) {
@@ -197,13 +212,14 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
 
       const { limit, after, before } = req.query;
       const result = await timeWindowService.getWindowEventsCursor(contractId, windowId, {
-        limit: limit ? parseInt(limit) : 50,
+        limit,
         after,
         before,
       });
 
       res.json(result);
     } catch (error) {
+      if (sendQueryValidationError(res, error)) return undefined;
       logger?.error({ error: error.message }, 'Failed to get window events');
       res.status(500).json({ error: 'Failed to get window events' });
     }
@@ -362,7 +378,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       - in: query
    *         name: to
    *         schema: { type: string, format: date-time }
-   *         description: End date (ISO 8601)
+   *         description: End date (ISO 8601). Must not be before `from`; the span may not exceed TIME_WINDOW_MAX_RANGE_DAYS (default 366).
    *       - in: query
    *         name: limit
    *         schema: { type: integer, default: 100 }
@@ -383,7 +399,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *             schema:
    *               $ref: '#/components/schemas/PaginatedTimeWindowEvents'
    *       400:
-   *         description: Invalid contract ID
+   *         description: Invalid contract ID, malformed or inverted from/to, range too large, invalid limit or cursor
    *       500:
    *         description: Internal server error
    */
@@ -399,13 +415,14 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
         eventType,
         from,
         to,
-        limit: limit ? parseInt(limit) : 100,
+        limit,
         after,
         before,
       });
 
       res.json(result);
     } catch (error) {
+      if (sendQueryValidationError(res, error)) return undefined;
       logger?.error({ error: error.message }, 'Failed to get asset window events');
       res.status(500).json({ error: 'Failed to get asset window events' });
     }
@@ -483,14 +500,14 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
       };
 
       saveData(data);
-      cacheDel(`rwa:${contractId}`).catch(() => {});
+      cacheDel(`rwa:${contractId}`).catch(onBackgroundError('cache.invalidate', { log: logger, context: { contractId } }));
 
       timeWindowService.logEvent({
         eventType: 'window.metadata.created',
         contractId,
         windowId,
         details: { title, description },
-      }).catch(() => {});
+      }).catch(onBackgroundError('timeWindow.logEvent', { log: logger, context: { contractId, windowId } }));
 
       logger?.info({ contractId, windowId }, 'Time window metadata created');
       res.status(201).json({ windowId, ...data[contractId].timeWindows[windowId] });
@@ -574,14 +591,14 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
       };
 
       saveData(data);
-      cacheDel(`rwa:${contractId}`).catch(() => {});
+      cacheDel(`rwa:${contractId}`).catch(onBackgroundError('cache.invalidate', { log: logger, context: { contractId } }));
 
       timeWindowService.logEvent({
         eventType: 'window.metadata.updated',
         contractId,
         windowId,
         details: { title, description },
-      }).catch(() => {});
+      }).catch(onBackgroundError('timeWindow.logEvent', { log: logger, context: { contractId, windowId } }));
 
       logger?.info({ contractId, windowId }, 'Time window metadata updated');
       res.json({ windowId, ...asset.timeWindows[windowId] });
@@ -642,13 +659,13 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
 
       delete asset.timeWindows[windowId];
       saveData(data);
-      cacheDel(`rwa:${contractId}`).catch(() => {});
+      cacheDel(`rwa:${contractId}`).catch(onBackgroundError('cache.invalidate', { log: logger, context: { contractId } }));
 
       timeWindowService.logEvent({
         eventType: 'window.metadata.deleted',
         contractId,
         windowId,
-      }).catch(() => {});
+      }).catch(onBackgroundError('timeWindow.logEvent', { log: logger, context: { contractId, windowId } }));
 
       logger?.info({ contractId, windowId }, 'Time window metadata deleted');
       res.json({ message: 'Time window metadata deleted', windowId });

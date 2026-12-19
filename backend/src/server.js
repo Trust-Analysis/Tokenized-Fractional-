@@ -10,13 +10,18 @@
 import { app, initializeApp } from './app.js';
 import { logger } from './services/logger.js';
 import { PORT, NODE_ENV } from './config.js';
+import { onBackgroundError } from './utils/backgroundTask.js';
 
 // Initialise the app (database, services, etc.)
 await initializeApp();
 
 // Initialise Redis cache client when not running tests
 if (NODE_ENV !== 'test') {
-  import('../cache.js').then(({ initClient }) => initClient()).catch(() => {});
+  // The API runs without Redis (cache misses fall through to the store), so a
+  // failure here is a degraded mode to report, not a reason to exit.
+  import('../cache.js')
+    .then(({ initClient }) => initClient())
+    .catch(onBackgroundError('cache.init', { log: logger, context: { degraded: 'redis-cache-disabled' } }));
 }
 
 app.listen(PORT, () => {

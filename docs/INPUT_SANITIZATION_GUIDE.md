@@ -59,7 +59,16 @@ The script decodes only the entities `validator.escape` produced, including doub
 For WebSocket events, use the `sanitizationService.sanitizePayload(message, 'websocket')` directly within the event listeners before processing the payload.
 
 ## 4. Injection Detection & Audit Logging
-The `SanitizationService` includes a `detectInjection` heuristic function. This evaluates inputs against known SQLi, NoSQLi, and XSS signatures. 
+The `SanitizationService` includes a `detectInjection` heuristic function. It evaluates inputs against SQL injection and XSS signatures.
+
+Hardening against ReDoS and false positives (issue #1257):
+- **Length is capped first.** Every string is truncated to `maxStringLength` (10,000 characters) before any pattern matching or DOMPurify parsing, so a 1 MB field costs the same as a 10 KB one. `__tests__/sanitizationRedos.test.js` benchmarks 1 MB adversarial inputs.
+- **XSS detection uses DOMPurify, not regexes.** A value is flagged only when DOMPurify actually removes a dangerous element (`<script>`, `<iframe>`, `<svg>`...), an `on*` event handler or a `javascript:` / `vbscript:` URL, or when the whole value is a script URL. Prose that mentions `onload=` is not flagged. The old backtracking pattern `<script.*?>.*?<\/script>` was removed.
+- **SQL signatures require structure** (`UNION SELECT`, `'; DROP TABLE`, `' OR 1=1`, a quote followed by `--`, `pg_sleep(`) and use bounded quantifiers only. A lone keyword in prose ("please select a plan") is not flagged.
+- **NoSQL operator checks were removed.** The backing store is PostgreSQL behind parameterised Knex queries, where `$gt`, `$ne`, `$where` and `$regex` are inert data. Flagging them rejected legitimate values in strict mode.
+- **The HTML check is linear.** It is `<[a-z/!][^<>]*>`, replacing `<[a-z/][^>]*>`, which was quadratic on input like `<a<a<a...`.
+
+
 - **Performance Monitoring:** The service tracks execution time per payload. Payloads taking >50ms trigger a performance audit warning.
 - **ML Foundation:** The heuristic flags currently output boolean risks. This structured logging acts as the labeled dataset foundation for future Machine Learning-based injection anomaly detection.
 
