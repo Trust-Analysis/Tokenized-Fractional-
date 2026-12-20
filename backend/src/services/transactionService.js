@@ -117,9 +117,9 @@ export class TransactionService {
         await this.db('user_activity')
           .where('wallet_address', data.buyerAddress)
           .update({
-            total_purchases: existingUser.total_purchases + 1,
-            total_spent: parseFloat(existingUser.total_spent) + parseFloat(data.totalAmount),
-            shares_owned: parseFloat(existingUser.shares_owned) + parseFloat(data.sharesPurchased),
+            total_purchases: this.db.raw('total_purchases + 1'),
+            total_spent: this.db.raw('total_spent + ?', [data.totalAmount]),
+            shares_owned: this.db.raw('shares_owned + ?', [data.sharesPurchased]),
             last_purchase_at: new Date(),
             updated_at: new Date(),
           });
@@ -340,7 +340,7 @@ export class TransactionService {
       .where('status', 'completed')
       .sum('total_amount as volume')
       .first();
-    return parseFloat(result?.volume || 0);
+    return result?.volume || '0';
   }
 
   /**
@@ -378,19 +378,18 @@ export class TransactionService {
   async getAllTimeMetrics() {
     const vaultMetrics = await this.getVaultAggregateMetrics();
 
-    let totalTransactions = 0;
-    let totalVolume = 0;
-    let totalShares = 0;
+    let totalTransactions = 0n;
+    let totalVolume = 0n;
+    let totalShares = 0n;
     let uniqueAssets = 0;
 
     for (const v of vaultMetrics) {
-      totalTransactions += Number(v.total_tx_count) || 0;
-      totalVolume += Number(v.total_volume) || 0;
-      totalShares += Number(v.total_shares) || 0;
+      totalTransactions += BigInt(v.total_tx_count || 0);
+      totalVolume += this._toScaledInt(v.total_volume || 0);
+      totalShares += this._toScaledInt(v.total_shares || 0);
       if (v.contract_id) uniqueAssets++;
     }
 
-    // Exact count of unique buyers across all vaults
     const buyerResult = await this.db('transactions')
       .where('status', 'completed')
       .countDistinct('buyer_address as count')
@@ -398,12 +397,14 @@ export class TransactionService {
     const uniqueBuyers = Number(buyerResult?.count || 0);
 
     return {
-      totalTransactions,
-      totalVolume,
-      totalShares,
+      totalTransactions: Number(totalTransactions),
+      totalVolume: this._fromScaledInt(totalVolume),
+      totalShares: this._fromScaledInt(totalShares),
       uniqueBuyers,
       uniqueAssets,
-      averageTransactionSize: totalTransactions > 0 ? totalVolume / totalTransactions : 0,
+      averageTransactionSize: totalTransactions > 0n
+        ? this._fromScaledInt((totalVolume * 100000000n) / totalTransactions, 8)
+        : '0',
     };
   }
 
@@ -482,27 +483,39 @@ export class TransactionService {
   }
 
 
+  _toScaledInt(value) {
+    return toScaledInt(value);
+  }
+
+  _fromScaledInt(value, scale = 8) {
+    return fromScaledInt(value, scale);
+  }
+
   /**
    * Get metrics for a date range
    */
   async getMetricsForDateRange(fromDate, toDate) {
     const transactions = await this.db('transactions')
+      .select('total_amount', 'buyer_address', 'contract_id')
       .where('status', 'completed')
       .where('created_at', '>=', fromDate)
       .where('created_at', '<=', toDate);
 
-    const totalVolume = transactions.reduce((sum, t) => sum + parseFloat(t.total_amount), 0);
+    const totalVolumeScaled = transactions.reduce((sum, t) => sum + this._toScaledInt(t.total_amount), 0n);
     const totalTransactions = transactions.length;
     const uniqueBuyers = new Set(transactions.map(t => t.buyer_address)).size;
     const uniqueAssets = new Set(transactions.map(t => t.contract_id)).size;
+    const averageScaled = totalTransactions > 0
+      ? (totalVolumeScaled * 100000000n) / BigInt(totalTransactions)
+      : 0n;
 
     return {
       period: `${fromDate.toISOString().split('T')[0]} to ${toDate.toISOString().split('T')[0]}`,
-      totalVolume,
+      totalVolume: this._fromScaledInt(totalVolumeScaled),
       totalTransactions,
       uniqueBuyers,
       uniqueAssets,
-      averageTransactionSize: totalTransactions > 0 ? totalVolume / totalTransactions : 0,
+      averageTransactionSize: this._fromScaledInt(averageScaled, 8),
     };
   }
 
@@ -517,14 +530,20 @@ export class TransactionService {
     endOfDay.setHours(23, 59, 59, 999);
 
     const transactions = await this.db('transactions')
+      .select('contract_id', 'buyer_address', 'total_amount')
       .where('status', 'completed')
       .where('created_at', '>=', startOfDay)
       .where('created_at', '<=', endOfDay);
 
     const transactionsCount = transactions.length;
-    const totalVolume = transactions.reduce((sum, t) => sum + parseFloat(t.total_amount), 0);
+    const totalVolumeScaled = transactions.reduce((sum, t) => sum + this._toScaledInt(t.total_amount), 0n);
     const uniqueBuyers = new Set(transactions.map(t => t.buyer_address)).size;
     const uniqueAssets = new Set(transactions.map(t => t.contract_id)).size;
+    const averageScaled = transactionsCount > 0
+      ? (totalVolumeScaled * 100000000n) / BigInt(transactionsCount)
+      : 0n;
+    const totalVolume = this._fromScaledInt(totalVolumeScaled);
+    const averageTransactionSize = this._fromScaledInt(averageScaled, 8);
 
     const metadata = {
       topAssets: this._getTopAssetsForDay(transactions, 5),
@@ -532,8 +551,6 @@ export class TransactionService {
     };
 
     const dateStr = date.toISOString().split('T')[0];
-
-    // Upsert daily analytics
     const existing = await this.db('daily_analytics')
       .where('date', dateStr)
       .first();
@@ -546,7 +563,7 @@ export class TransactionService {
           total_volume: totalVolume,
           unique_buyers: uniqueBuyers,
           unique_assets_traded: uniqueAssets,
-          average_transaction_size: transactionsCount > 0 ? totalVolume / transactionsCount : 0,
+          average_transaction_size: averageTransactionSize,
           metadata,
           updated_at: new Date(),
         })
@@ -558,7 +575,7 @@ export class TransactionService {
         total_volume: totalVolume,
         unique_buyers: uniqueBuyers,
         unique_assets_traded: uniqueAssets,
-        average_transaction_size: transactionsCount > 0 ? totalVolume / transactionsCount : 0,
+        average_transaction_size: averageTransactionSize,
         metadata,
         created_at: new Date(),
         updated_at: new Date(),
@@ -584,15 +601,24 @@ export class TransactionService {
     const assets = {};
     for (const tx of transactions) {
       if (!assets[tx.contract_id]) {
-        assets[tx.contract_id] = { volume: 0, count: 0 };
+        assets[tx.contract_id] = { volume: 0n, count: 0 };
       }
-      assets[tx.contract_id].volume += parseFloat(tx.total_amount);
+      assets[tx.contract_id].volume += this._toScaledInt(tx.total_amount);
       assets[tx.contract_id].count += 1;
     }
 
     return Object.entries(assets)
-      .map(([contractId, data]) => ({ contractId, ...data }))
-      .sort((a, b) => b.volume - a.volume)
+      .map(([contractId, data]) => ({
+        contractId,
+        volume: this._fromScaledInt(data.volume),
+        count: data.count,
+      }))
+      .sort((a, b) => {
+        const av = this._toScaledInt(a.volume);
+        const bv = this._toScaledInt(b.volume);
+        if (av === bv) return 0;
+        return av > bv ? -1 : 1;
+      })
       .slice(0, limit);
   }
 

@@ -139,6 +139,15 @@ Content-Type: application/json
 POST /webhooks/:id/test
 ```
 
+#### Webhook delivery retries and idempotency
+
+Deliveries are at-least-once. Retries of the same event reuse the same event ID and timestamp; only the attempt counter changes.
+
+- The payload contains `event_id` (also mirrored as `id`) and `attempt`.
+- The request headers contain `X-Webhook-Event-ID`, `X-Webhook-Delivery` (the same stable event ID), and `X-Webhook-Attempt`.
+
+Receivers should deduplicate on `event_id` (or `X-Webhook-Delivery`), not on the attempt counter: record processed IDs and return `2xx` for a repeated event without processing it again. Do not reject retries with an error solely because the event was already handled.
+
 ### Flash Loan Protection (Admin)
 
 #### Get Config

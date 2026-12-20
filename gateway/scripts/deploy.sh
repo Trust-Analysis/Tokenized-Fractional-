@@ -99,11 +99,22 @@ deploy_kong() {
   # Navigate to Kong directory
   cd gateway/kong || exit
 
+  : "${JWT_SECRET:?JWT_SECRET must be set to a 32+ byte random value (openssl rand -hex 32)}"
+  : "${CORS_ORIGINS:?CORS_ORIGINS must be an explicit comma-separated allowlist}"
+
+  echo -e "${BLUE}Rendering Kong declarative configuration...${NC}"
+  node render-config.mjs
+
   # Create environment file
   echo -e "${BLUE}Creating environment configuration...${NC}"
   cat > .env << EOF
-ADMIN_API_KEY=${ADMIN_API_KEY:-admin-key-change-in-production}
-JWT_SECRET=${JWT_SECRET:-jwt-secret-change-in-production}
+ADMIN_API_KEY=${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
+JWT_SECRET=${JWT_SECRET}
+JWT_SECRET_PREVIOUS=${JWT_SECRET_PREVIOUS:-}
+JWT_ISSUER=${JWT_ISSUER:-rwa-marketplace}
+JWT_ISSUER_PREVIOUS=${JWT_ISSUER_PREVIOUS:-}
+JWT_AUDIENCE=${JWT_AUDIENCE:-rwa-users}
+CORS_ORIGINS=${CORS_ORIGINS}
 KONG_ADMIN_PASSWORD=${KONG_ADMIN_PASSWORD:-kong-admin-password}
 NODE_ENV=$ENVIRONMENT
 EOF
@@ -136,22 +147,7 @@ EOF
   # Load declarative configuration
   echo -e "${BLUE}Loading Kong configuration...${NC}"
   curl -X POST http://localhost:8001/config \
-    -d @kong.yml \
-    -H "Content-Type: application/json"
-
-  # Create JWT consumer
-  echo -e "${BLUE}Creating JWT consumer...${NC}"
-  CONSUMER_RESPONSE=$(curl -s -X POST http://localhost:8001/consumers \
-    -d "username=admin-user" \
-    -d "custom_id=admin-001")
-
-  CONSUMER_ID=$(echo $CONSUMER_RESPONSE | grep -o '"id":"[^"]*"' | head -1 | sed 's/.*://;s/\"//g')
-
-  # Create JWT credential
-  curl -s -X POST http://localhost:8001/consumers/$CONSUMER_ID/jwt \
-    -d "algorithm=HS256" \
-    -d "secret=${JWT_SECRET:-jwt-secret}" \
-    -d "key=admin-key"
+    -F config=@kong.rendered.yml
 
   # Enable Prometheus metrics
   echo -e "${BLUE}Enabling Prometheus plugin...${NC}"
@@ -254,7 +250,7 @@ cleanup() {
     kong)
       cd gateway/kong || exit
       docker-compose down -v 2>/dev/null || true
-      rm -f .env
+      rm -f .env kong.rendered.yml
       cd ../..
       ;;
   esac

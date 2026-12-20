@@ -21,6 +21,7 @@
  */
 
 import { Router } from 'express';
+import { divideScaledInt, formatDecimalString, fromScaledInt, toScaledInt } from '../utils/decimal.js';
 
 /**
  * Factory function to create analytics routes
@@ -45,12 +46,12 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
       const overview = {
         totalTransactions: metrics.totalTransactions,
         totalVolume: metrics.totalVolume,
-        totalVolumeFormatted: `$${metrics.totalVolume.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        totalVolumeFormatted: `$${metrics.totalVolume}`,
         totalShares: metrics.totalShares,
         uniqueBuyers: metrics.uniqueBuyers,
         uniqueAssets: metrics.uniqueAssets,
         averageTransactionSize: metrics.averageTransactionSize,
-        averageTransactionSizeFormatted: `$${metrics.averageTransactionSize.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        averageTransactionSizeFormatted: `$${metrics.averageTransactionSize}`,
         activeUsers: {
           week: activeUsersWeek,
           month: activeUsersMonth,
@@ -82,15 +83,18 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
       const metrics = await transactionService.getMetricsForDateRange(fromDate, toDate);
       const allTimeMetrics = await transactionService.getAllTimeMetrics();
 
+      const allTimeScaled = toScaledInt(allTimeMetrics.totalVolume);
+      const growth = allTimeScaled === 0n
+        ? 'N/A'
+        : `${fromScaledInt((toScaledInt(metrics.totalVolume) * 10000n) / allTimeScaled, 2)}%`;
+
       const volumeMetrics = {
         currentPeriod: metrics,
         allTime: {
           totalVolume: allTimeMetrics.totalVolume,
-          totalVolumeFormatted: `$${allTimeMetrics.totalVolume.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+          totalVolumeFormatted: `$${allTimeMetrics.totalVolume}`,
         },
-        growth: allTimeMetrics.totalVolume > 0
-          ? (((metrics.totalVolume / allTimeMetrics.totalVolume) * 100)).toFixed(2) + '%'
-          : 'N/A',
+        growth,
         timestamp: new Date().toISOString(),
       };
 
@@ -122,31 +126,39 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
       );
 
       // Aggregate top assets from daily snapshots
-      const assetVolumes = {};
+      const assetVolumesScaled = {};
       const assetCounts = {};
 
       for (const day of dailyAnalytics) {
         if (day.metadata?.topAssets) {
           for (const asset of day.metadata.topAssets) {
-            if (!assetVolumes[asset.contractId]) {
-              assetVolumes[asset.contractId] = 0;
+            if (!assetVolumesScaled[asset.contractId]) {
+              assetVolumesScaled[asset.contractId] = 0n;
               assetCounts[asset.contractId] = 0;
             }
-            assetVolumes[asset.contractId] += asset.volume;
+            assetVolumesScaled[asset.contractId] += toScaledInt(asset.volume);
             assetCounts[asset.contractId] += asset.count;
           }
         }
       }
 
-      const popularAssets = Object.entries(assetVolumes)
-        .map(([contractId, volume]) => ({
-          contractId,
-          volume,
-          volumeFormatted: `$${volume.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
-          transactionCount: assetCounts[contractId],
-          averageTransactionSize: volume / assetCounts[contractId],
-        }))
-        .sort((a, b) => b.volume - a.volume)
+      const popularAssets = Object.entries(assetVolumesScaled)
+        .map(([contractId, volumeScaled]) => {
+          const volume = fromScaledInt(volumeScaled);
+          return {
+            contractId,
+            volume,
+            volumeFormatted: `$${volume}`,
+            transactionCount: assetCounts[contractId],
+            averageTransactionSize: divideScaledInt(volume, assetCounts[contractId]),
+          };
+        })
+        .sort((a, b) => {
+          const aScaled = toScaledInt(a.volume);
+          const bScaled = toScaledInt(b.volume);
+          if (aScaled === bScaled) return 0;
+          return aScaled > bScaled ? -1 : 1;
+        })
         .slice(0, limit);
 
       logger.info({ limit, days, requestId: req.requestId }, 'Popular assets retrieved');
@@ -162,24 +174,35 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
    * Get active user metrics
    *
    * Query:
-   * - period: 'week', 'month', 'all' (default: 'month')
+   * - period: 'day', 'week', 'month', 'year' (default: 'month')
    */
   router.get('/active-users', async (req, res) => {
     try {
-      const period = req.query.period || 'month';
-      const dayLookup = period === 'week' ? 7 : period === 'month' ? 30 : null;
-
-      let activeUsers = 0;
-      if (dayLookup) {
-        activeUsers = await transactionService.getActiveUsersCount(dayLookup);
-      } else {
-        // All-time unique buyers
-        const metrics = await transactionService.getAllTimeMetrics();
-        activeUsers = metrics.uniqueBuyers;
+      const rawPeriod = req.query.period;
+      if (Array.isArray(rawPeriod)) {
+        return res.status(400).json({ error: 'Invalid period parameter', message: 'period must be a single value' });
       }
 
+      const period = rawPeriod || 'month';
+      const allowedPeriods = {
+        day: { days: 1, label: 'Last 24 hours' },
+        week: { days: 7, label: 'Last 7 days' },
+        month: { days: 30, label: 'Last 30 days' },
+        year: { days: 365, label: 'Last 365 days' },
+      };
+
+      if (!Object.prototype.hasOwnProperty.call(allowedPeriods, period)) {
+        return res.status(400).json({
+          error: 'Invalid period parameter',
+          message: 'period must be one of: day, week, month, year',
+        });
+      }
+
+      const { days, label } = allowedPeriods[period];
+      const activeUsers = await transactionService.getActiveUsersCount(days);
+
       const result = {
-        period: period === 'week' ? 'Last 7 days' : period === 'month' ? 'Last 30 days' : 'All-time',
+        period: label,
         activeUsers,
         timestamp: new Date().toISOString(),
       };
@@ -207,9 +230,9 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
       const buyers = topBuyers.map(buyer => ({
         walletAddress: buyer.wallet_address,
         totalPurchases: buyer.total_purchases,
-        totalSpent: parseFloat(buyer.total_spent),
-        totalSpentFormatted: `$${parseFloat(buyer.total_spent).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
-        sharesOwned: parseFloat(buyer.shares_owned),
+        totalSpent: formatDecimalString(buyer.total_spent),
+        totalSpentFormatted: `$${formatDecimalString(buyer.total_spent)}`,
+        sharesOwned: formatDecimalString(buyer.shares_owned),
         firstPurchase: buyer.first_seen_at,
         lastPurchase: buyer.last_purchase_at,
       }));
@@ -244,11 +267,11 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
       const trends = dailyAnalytics.map(day => ({
         date: day.date,
         transactions: day.transactions_count,
-        volume: parseFloat(day.total_volume),
-        volumeFormatted: `$${parseFloat(day.total_volume).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        volume: formatDecimalString(day.total_volume),
+        volumeFormatted: `$${formatDecimalString(day.total_volume)}`,
         uniqueBuyers: day.unique_buyers,
         uniqueAssets: day.unique_assets_traded,
-        averageTransactionSize: parseFloat(day.average_transaction_size),
+        averageTransactionSize: formatDecimalString(day.average_transaction_size),
       }));
 
       logger.info({ days, interval, requestId: req.requestId }, 'Purchase trends retrieved');
@@ -273,20 +296,23 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
 
       if (transactionCount === 0) {
         logger.warn({ contractId, requestId: req.requestId }, 'No transactions found for asset');
-        return res.json({ data: { contractId, transactionCount: 0, volume: 0, transactions: [] } });
+        return res.json({ data: { contractId, transactionCount: 0, volume: '0', transactions: [] } });
       }
 
       const uniqueBuyers = new Set(transactions.map(t => t.buyer_address)).size;
-      const totalShares = transactions.reduce((sum, t) => sum + parseFloat(t.shares_purchased), 0);
+      const totalSharesScaled = transactions.reduce(
+        (sum, t) => sum + toScaledInt(t.shares_purchased),
+        0n
+      );
 
       const performance = {
         contractId,
         transactionCount,
         volume,
-        volumeFormatted: `$${volume.toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        volumeFormatted: `$${volume}`,
         uniqueBuyers,
-        totalShares,
-        averageTransactionSize: volume / transactionCount,
+        totalShares: fromScaledInt(totalSharesScaled),
+        averageTransactionSize: divideScaledInt(volume, transactionCount),
         recentTransactions: transactions.slice(0, 10),
         timestamp: new Date().toISOString(),
       };
@@ -318,18 +344,18 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
         walletAddress: address,
         activity: userActivity ? {
           totalPurchases: userActivity.total_purchases,
-          totalSpent: parseFloat(userActivity.total_spent),
-          totalSpentFormatted: `$${parseFloat(userActivity.total_spent).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
-          sharesOwned: parseFloat(userActivity.shares_owned),
+          totalSpent: formatDecimalString(userActivity.total_spent),
+          totalSpentFormatted: `$${formatDecimalString(userActivity.total_spent)}`,
+          sharesOwned: formatDecimalString(userActivity.shares_owned),
           firstPurchase: userActivity.first_seen_at,
           lastPurchase: userActivity.last_purchase_at,
         } : null,
         purchases: transactions.map(tx => ({
           transactionId: tx.transaction_id,
           contractId: tx.contract_id,
-          shares: parseFloat(tx.shares_purchased),
-          amount: parseFloat(tx.total_amount),
-          amountFormatted: `$${parseFloat(tx.total_amount).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+          shares: formatDecimalString(tx.shares_purchased),
+          amount: formatDecimalString(tx.total_amount),
+          amountFormatted: `$${formatDecimalString(tx.total_amount)}`,
           date: tx.created_at,
           status: tx.status,
         })),
@@ -377,7 +403,7 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
         },
         topBuyers: topBuyers.map(b => ({
           address: b.wallet_address,
-          spent: parseFloat(b.total_spent),
+          spent: formatDecimalString(b.total_spent),
           purchases: b.total_purchases,
         })),
         dailyMetrics: dailyAnalytics.slice(0, 30),
@@ -468,7 +494,7 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
         new Date(Date.now() - days * 24 * 60 * 60 * 1000),
         new Date()
       );
-      const metricsList = daily.map(d => ({ date: d.date, count: d.transactions_count, value: parseFloat(d.total_volume) }));
+      const metricsList = daily.map(d => ({ date: d.date, count: d.transactions_count, value: formatDecimalString(d.total_volume) }));
       
       const mean = metricsList.length > 0 ? metricsList.reduce((acc, m) => acc + m.count, 0) / metricsList.length : 0;
       const stdDev = Math.sqrt(metricsList.reduce((acc, m) => acc + Math.pow(m.count - mean, 2), 0) / (metricsList.length || 1)) || 1;
@@ -499,7 +525,9 @@ export function createAnalyticsRoutes(transactionService, logger, adminAuth) {
       );
       const forecast = daily.slice(-10).map((d, idx) => ({
         date: d.date,
-        projectedValue: parseFloat(d.total_volume) * (1 + idx * 0.02),
+        projectedValue: fromScaledInt(
+          (toScaledInt(d.total_volume) * (100n + BigInt(idx) * 2n)) / 100n,
+        ),
       }));
 
       res.json({

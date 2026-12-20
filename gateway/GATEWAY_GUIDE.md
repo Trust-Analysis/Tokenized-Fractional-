@@ -177,7 +177,10 @@ cp gateway/.env.example gateway/.env
 ```
 GATEWAY_TYPE=kong              # aws, kong, apigee
 ENVIRONMENT=production
-JWT_SECRET=your-secret-key     # Change in production
+JWT_SECRET=                    # Required, >= 32 bytes; shared by backend and Kong
+JWT_ISSUER=rwa-marketplace
+JWT_AUDIENCE=rwa-users
+CORS_ORIGINS=http://localhost:5173   # Explicit allowlist, shared with the backend
 ADMIN_API_KEY=your-admin-key
 BACKEND_URL=http://localhost:3001
 ```
@@ -200,13 +203,35 @@ cdk deploy
 
 #### Kong Configuration
 
-```bash
-# Kong loads configuration from kong.yml
-# Customize routes, plugins, and consumers
+`gateway/kong/kong.yml` is a **template**. Kong does not expand environment
+variables in declarative config, so render it before every start or reload:
 
+```bash
+export JWT_SECRET="$(openssl rand -hex 32)"
+export CORS_ORIGINS="https://app.example.com"
 cd gateway/kong
-docker-compose up -d
+node render-config.mjs          # writes kong.rendered.yml (mode 0600)
+docker compose up -d
 ```
+
+The renderer fails when `JWT_SECRET` is unset/short or `CORS_ORIGINS` contains
+a wildcard, so a misconfigured gateway cannot start. It also renders the CORS
+allowlist and the shared Redis settings used by every rate-limiting plugin.
+
+For DB-less Kong, mount the rendered file:
+
+```bash
+docker run --rm \
+  -v "$PWD/kong.rendered.yml:/etc/kong/kong.yml:ro" \
+  -e KONG_DATABASE=off -e KONG_DECLARATIVE_CONFIG=/etc/kong/kong.yml \
+  -p 8000:8000 kong:3.4-alpine
+```
+
+**Token contract:** HS256, `iss=$JWT_ISSUER` (default `rwa-marketplace`),
+`aud=$JWT_AUDIENCE` (default `rwa-users`), signed with `JWT_SECRET`. Kong maps
+`iss` to the JWT credential `key`; the backend verifies the same claims. See
+[the authentication guide](../docs/AUTHENTICATION.md#shared-token-contract-backend--kong)
+for the rotation procedure (`JWT_SECRET_PREVIOUS` + `JWT_ISSUER_PREVIOUS`).
 
 #### Apigee Configuration
 

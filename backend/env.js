@@ -78,6 +78,27 @@ const RULES = [
     invalid: 'must be at least 32 bytes',
   },
   {
+    key: 'JWT_ISSUER',
+    required: false,
+    description: 'Issuer placed in access and refresh tokens, and the Kong JWT credential key',
+    validate: (v) => /^[A-Za-z0-9._:@/-]+$/.test(v.trim()),
+    invalid: 'may only contain letters, digits and . _ : @ / -',
+  },
+  {
+    key: 'JWT_AUDIENCE',
+    required: false,
+    description: 'Audience placed in access tokens',
+    validate: (v) => /^[A-Za-z0-9._:@/-]+$/.test(v.trim()),
+    invalid: 'may only contain letters, digits and . _ : @ / -',
+  },
+  {
+    key: 'JWT_ISSUER_PREVIOUS',
+    required: false,
+    description: 'Issuer of tokens signed with JWT_SECRET_PREVIOUS during a rotation',
+    validate: (v) => /^[A-Za-z0-9._:@/-]+$/.test(v.trim()),
+    invalid: 'may only contain letters, digits and . _ : @ / -',
+  },
+  {
     key: 'CORS_ORIGINS',
     required: true,
     description: 'Comma-separated list of allowed CORS origins',

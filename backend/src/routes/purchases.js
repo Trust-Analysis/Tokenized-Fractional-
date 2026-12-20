@@ -154,15 +154,25 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
         return res.status(400).json({ error: 'Invalid buyerAddress' });
       }
 
-      if (isNaN(sharesPurchased) || sharesPurchased <= 0) {
+      let normalizedShares;
+      let normalizedPrice;
+      let normalizedTotal;
+      try {
+        normalizedShares = normalizeDecimalString(sharesPurchased);
+        normalizedPrice = normalizeDecimalString(pricePerShare);
+        normalizedTotal = normalizeDecimalString(totalAmount);
+      } catch (error) {
+        return res.status(400).json({ error: error.message });
+      }
+      if (Number(normalizedShares) <= 0) {
         return res.status(400).json({ error: 'sharesPurchased must be a positive number' });
       }
 
-      if (isNaN(pricePerShare) || pricePerShare <= 0) {
+      if (Number(normalizedPrice) <= 0) {
         return res.status(400).json({ error: 'pricePerShare must be a positive number' });
       }
 
-      if (isNaN(totalAmount) || totalAmount <= 0) {
+      if (Number(normalizedTotal) <= 0) {
         return res.status(400).json({ error: 'totalAmount must be a positive number' });
       }
 
@@ -170,9 +180,9 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
       const transaction = await transactionService.recordPurchase({
         contractId,
         buyerAddress,
-        sharesPurchased: parseFloat(sharesPurchased),
-        pricePerShare: parseFloat(pricePerShare),
-        totalAmount: parseFloat(totalAmount),
+        sharesPurchased: normalizedShares,
+        pricePerShare: normalizedPrice,
+        totalAmount: normalizedTotal,
         paymentToken,
         blockchainHash: blockchainHash || null,
         metadata: {
@@ -235,10 +245,10 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
         transactionId: transaction.transaction_id,
         contractId: transaction.contract_id,
         buyerAddress: transaction.buyer_address,
-        sharesPurchased: parseFloat(transaction.shares_purchased),
-        pricePerShare: parseFloat(transaction.price_per_share),
-        totalAmount: parseFloat(transaction.total_amount),
-        totalAmountFormatted: `$${parseFloat(transaction.total_amount).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        sharesPurchased: formatDecimalString(transaction.shares_purchased),
+        pricePerShare: formatDecimalString(transaction.price_per_share),
+        totalAmount: formatDecimalString(transaction.total_amount),
+        totalAmountFormatted: `$${formatDecimalString(transaction.total_amount)}`,
         paymentToken: transaction.payment_token,
         status: transaction.status,
         blockchainHash: transaction.blockchain_hash,
@@ -280,10 +290,10 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
       const result = transactions.map(tx => ({
         transactionId: tx.transaction_id,
         buyerAddress: tx.buyer_address,
-        sharesPurchased: parseFloat(tx.shares_purchased),
-        pricePerShare: parseFloat(tx.price_per_share),
-        totalAmount: parseFloat(tx.total_amount),
-        totalAmountFormatted: `$${parseFloat(tx.total_amount).toLocaleString('en-US', { maximumFractionDigits: 2 })}`,
+        sharesPurchased: formatDecimalString(tx.shares_purchased),
+        pricePerShare: formatDecimalString(tx.price_per_share),
+        totalAmount: formatDecimalString(tx.total_amount),
+        totalAmountFormatted: `$${formatDecimalString(tx.total_amount)}`,
         createdAt: tx.created_at,
       }));
 

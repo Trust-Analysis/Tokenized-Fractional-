@@ -138,14 +138,41 @@ startup and the process exits non-zero when it is missing or shorter than 32
 bytes (`NODE_ENV=test` is the only exception). `JWT_SECRET_PREVIOUS` is
 optional and must also be at least 32 bytes when set.
 
-To rotate the signing key without logging everyone out:
+### Shared token contract (backend + Kong)
+
+The backend and the self-hosted Kong gateway use **one token format**:
+
+| Property | Value | Enforced by |
+|---|---|---|
+| Algorithm | `HS256` | both (`JWT_ALGORITHM=HS256`) |
+| Issuer (`iss`) | `JWT_ISSUER`, default `rwa-marketplace` | both; Kong uses it as the JWT credential `key` (`key_claim_name: iss`) |
+| Audience (`aud`) of access tokens | `JWT_AUDIENCE`, default `rwa-users` | backend on verification; Kong's OSS JWT plugin does not check `aud` |
+| Signing key | `JWT_SECRET` (≥ 32 bytes) | both, byte-for-byte identical |
+
+Access tokens carry `id`, `email`, `role`, `permissions`, `iss`, `aud`, `iat`
+and `exp`. Refresh tokens carry `id`, `type: refresh`, `iss`, `iat` and `exp`
+and are only accepted by the backend. Kong validates the signature, `iss` and
+expiry on the protected write routes; the backend re-verifies the same token.
+
+Never mint a separate token for Kong: a backend-issued token must be accepted
+as-is. `gateway/kong/integration.test.mjs` verifies that round trip.
+
+### Rotating the signing key with Kong
+
+Kong's `jwt_secrets.key` must be unique, so two credentials cannot share one
+`iss`. A rotation therefore changes **both** the secret and the issuer:
 
 1. Generate a new key: `openssl rand -hex 32`.
-2. Move the current value into `JWT_SECRET_PREVIOUS` and set `JWT_SECRET` to
-   the new key. Restart the service; new tokens are signed with the new key
-   while both keys are accepted for verification.
-3. Wait for the longest-lived token to expire (refresh tokens live up to 7
-   days), then remove `JWT_SECRET_PREVIOUS` and restart again.
+2. Set `JWT_SECRET_PREVIOUS` to the retiring key and `JWT_ISSUER_PREVIOUS` to a
+   distinct old issuer (for example `rwa-marketplace-2025`), then set
+   `JWT_SECRET` to the new key and `JWT_ISSUER` to a new issuer (for example
+   `rwa-marketplace-2026`). Restart the backend; it signs with the new pair and
+   accepts both pairs.
+3. Run `node gateway/kong/render-config.mjs` to render both JWT credentials
+   into `gateway/kong/kong.rendered.yml` and reload Kong.
+4. Wait for the longest-lived token to expire (refresh tokens live up to 7
+   days), then remove `JWT_SECRET_PREVIOUS` and `JWT_ISSUER_PREVIOUS`, re-render
+   and restart again.
 
 Never commit real secrets — set them in your deployment platform's secret
 store (Render generates one via `render.yaml`, Kubernetes reads it from the
