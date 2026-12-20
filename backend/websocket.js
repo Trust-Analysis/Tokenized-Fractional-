@@ -121,6 +121,39 @@ export function validateAndAuthorizeWsTopic(topic, client = {}) {
 
   return { ok: true, topic: normalized };
 }
+export const DEFAULT_WS_MAX_PAYLOAD_BYTES = 16 * 1024;
+export const DEFAULT_WS_MAX_SUBSCRIPTIONS_PER_CLIENT = 50;
+export const DEFAULT_WS_MAX_CONNECTIONS_PER_IP = 10;
+export const WS_RESOURCE_CLOSE_CODES = {
+  MAX_CONNECTIONS_PER_IP: 1008,
+  SUBSCRIPTION_LIMIT: 1008,
+};
+
+export function getWsResourceLimits(env = process.env) {
+  const maxPayload = Number(env.WS_MAX_PAYLOAD_BYTES);
+  const maxSubscriptionsPerClient = Number(env.WS_MAX_SUBSCRIPTIONS_PER_CLIENT);
+  const maxConnectionsPerIp = Number(env.WS_MAX_CONNECTIONS_PER_IP);
+  return {
+    maxPayload: Number.isFinite(maxPayload) && maxPayload > 0 ? maxPayload : DEFAULT_WS_MAX_PAYLOAD_BYTES,
+    maxSubscriptionsPerClient:
+      Number.isFinite(maxSubscriptionsPerClient) && maxSubscriptionsPerClient > 0
+        ? maxSubscriptionsPerClient
+        : DEFAULT_WS_MAX_SUBSCRIPTIONS_PER_CLIENT,
+    maxConnectionsPerIp:
+      Number.isFinite(maxConnectionsPerIp) && maxConnectionsPerIp > 0
+        ? maxConnectionsPerIp
+        : DEFAULT_WS_MAX_CONNECTIONS_PER_IP,
+  };
+}
+
+export function extractClientIp(req) {
+  if (!req) return "unknown";
+  const forwarded = req.headers?.["x-forwarded-for"];
+  if (typeof forwarded === "string" && forwarded.trim()) {
+    return forwarded.split(",")[0].trim();
+  }
+  return req.socket?.remoteAddress || req.connection?.remoteAddress || "unknown";
+}
 export class WebSocketManager {
   /**
    * @param {Object} [options]
@@ -141,6 +174,8 @@ export class WebSocketManager {
     this.now = options.now || Date.now;
     this.rateLimitConfig = { ...getWsRateLimitConfig(), ...(options.rateLimit || {}) };
     this.heartbeatIntervalMs = options.heartbeatIntervalMs || readHeartbeatInterval();
+    this.resourceLimits = { ...getWsResourceLimits(), ...(options.resourceLimits || {}) };
+    this.ipConnectionCounts = new Map();
     this.heartbeatTimer = null;
 
     // Cumulative counters, read by metricsService on scrape.
@@ -158,10 +193,16 @@ export class WebSocketManager {
     this.wss = new WebSocketServer({
       server,
       path: '/ws',
+      maxPayload: this.resourceLimits.maxPayload,
       verifyClient: (info, done) => {
         const origin = info.req?.headers?.origin;
         if (!isWsOriginAllowed(origin)) {
           return done(false, 403, "Forbidden: origin not allowed");
+        }
+        const ip = extractClientIp(info.req);
+        const activeForIp = this.ipConnectionCounts.get(ip) || 0;
+        if (activeForIp >= this.resourceLimits.maxConnectionsPerIp) {
+          return done(false, 429, "Too Many Connections: per-IP limit exceeded");
         }
         return done(true);
       },
@@ -192,7 +233,9 @@ export class WebSocketManager {
   registerConnection(ws, req = null) {
     const clientId = this.generateClientId();
     const auth = extractWsAuthContext(req);
-    logger.info({ clientId, tenantId: auth.tenantId, authenticated: auth.authenticated }, 'WebSocket client connected');
+    const clientIp = extractClientIp(req);
+    this.ipConnectionCounts.set(clientIp, (this.ipConnectionCounts.get(clientIp) || 0) + 1);
+    logger.info({ clientId, clientIp, tenantId: auth.tenantId, authenticated: auth.authenticated }, 'WebSocket client connected');
 
     const client = {
       ws,
@@ -204,6 +247,7 @@ export class WebSocketManager {
       isAlive: true, // set false on each heartbeat tick, back to true on pong
       tenantId: auth.tenantId,
       authenticated: auth.authenticated,
+      clientIp,
     };
 
     this.clients.set(clientId, client);
@@ -424,6 +468,11 @@ export class WebSocketManager {
     }
 
     client.subscriptions.clear();
+    if (client.clientIp) {
+      const nextCount = (this.ipConnectionCounts.get(client.clientIp) || 1) - 1;
+      if (nextCount > 0) this.ipConnectionCounts.set(client.clientIp, nextCount);
+      else this.ipConnectionCounts.delete(client.clientIp);
+    }
     this.clients.delete(clientId);
     this.clientLastSeqId.delete(clientId);
     logger.info({ clientId }, 'WebSocket client disconnected');
@@ -449,6 +498,21 @@ export class WebSocketManager {
     }
 
     const validTopic = check.topic;
+    if (!client.subscriptions.has(validTopic) && client.subscriptions.size >= this.resourceLimits.maxSubscriptionsPerClient) {
+      this.send(client.ws, {
+        type: WS_EVENT_TYPES.ERROR,
+        code: "SUBSCRIPTION_LIMIT_EXCEEDED",
+        message: `Maximum subscriptions per client (${this.resourceLimits.maxSubscriptionsPerClient}) exceeded`,
+        topic: validTopic,
+        timestamp: new Date().toISOString(),
+      });
+      try {
+        client.ws.close(WS_RESOURCE_CLOSE_CODES.SUBSCRIPTION_LIMIT, "Subscription limit exceeded");
+      } catch {
+        // ignore close errors on mock sockets
+      }
+      return;
+    }
     client.subscriptions.add(validTopic);
 
     if (!this.subscriptions.has(validTopic)) {
