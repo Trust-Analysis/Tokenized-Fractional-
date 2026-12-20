@@ -82,6 +82,45 @@ export function extractWsAuthContext(req) {
   const tenantId = req.headers?.["x-tenant-id"] || url.searchParams.get("tenantId") || null;
   return { token: token || null, tenantId, authenticated: Boolean(token) };
 }
+const WS_TOPIC_MAX_LENGTH = 128;
+const WS_TOPIC_PATTERN = /^(?:[a-z0-9_-]+|asset:[A-Za-z0-9_-]+|(?:user|account|portfolio|tenant):[A-Za-z0-9_-]+|(?:admin|system):[a-z0-9_-]+)$/;
+
+export function validateAndAuthorizeWsTopic(topic, client = {}) {
+  if (typeof topic !== "string") {
+    return { ok: false, code: "INVALID_TOPIC", message: "Topic must be a string" };
+  }
+  const normalized = topic.trim();
+  if (normalized.length === 0 || normalized.length > WS_TOPIC_MAX_LENGTH) {
+    return { ok: false, code: "INVALID_TOPIC", message: "Topic length is invalid" };
+  }
+  if (!WS_TOPIC_PATTERN.test(normalized)) {
+    return { ok: false, code: "INVALID_TOPIC", message: "Topic format is not allowed" };
+  }
+
+  const isAdmin = Boolean(client.isAdmin) || (Array.isArray(client.roles) && client.roles.includes("admin"));
+
+  if (normalized.startsWith("admin:") || normalized.startsWith("system:")) {
+    if (!isAdmin) {
+      return { ok: false, code: "FORBIDDEN_TOPIC", message: "Admin privileges required for topic" };
+    }
+    return { ok: true, topic: normalized };
+  }
+
+  const scopedMatch = normalized.match(/^(user|account|portfolio):(.+)$/);
+  if (scopedMatch) {
+    const subjectId = scopedMatch[2];
+    if (!client.authenticated || (!isAdmin && client.userId !== subjectId)) {
+      return { ok: false, code: "FORBIDDEN_TOPIC", message: "Not authorized for scoped topic" };
+    }
+    return { ok: true, topic: normalized };
+  }
+
+  if (!PUBLIC_WS_TOPICS.has(normalized) && !client.authenticated) {
+    return { ok: false, code: "UNAUTHORIZED", message: "Authentication required for topic" };
+  }
+
+  return { ok: true, topic: normalized };
+}
 export class WebSocketManager {
   /**
    * @param {Object} [options]
@@ -396,33 +435,35 @@ export class WebSocketManager {
   subscribe(clientId, topic) {
     const client = this.clients.get(clientId);
     if (!client) return;
-    if (topic && !PUBLIC_WS_TOPICS.has(topic) && !client.authenticated) {
+
+    const check = validateAndAuthorizeWsTopic(topic, client);
+    if (!check.ok) {
       this.send(client.ws, {
         type: WS_EVENT_TYPES.ERROR,
-        code: "UNAUTHORIZED",
-        message: "Authentication token or ticket required for non-public topic",
-        topic,
+        code: check.code,
+        message: check.message,
+        topic: typeof topic === "string" ? topic : null,
         timestamp: new Date().toISOString(),
       });
       return;
     }
 
-    client.subscriptions.add(topic);
+    const validTopic = check.topic;
+    client.subscriptions.add(validTopic);
 
-    if (!this.subscriptions.has(topic)) {
-      this.subscriptions.set(topic, new Set());
+    if (!this.subscriptions.has(validTopic)) {
+      this.subscriptions.set(validTopic, new Set());
     }
-    this.subscriptions.get(topic).add(clientId);
+    this.subscriptions.get(validTopic).add(clientId);
 
     this.send(client.ws, {
       type: WS_EVENT_TYPES.SUBSCRIPTION_CONFIRMED,
-      topic,
+      topic: validTopic,
       timestamp: new Date().toISOString(),
     });
 
-    logger.debug({ clientId, topic }, 'Client subscribed to topic');
+    logger.debug({ clientId, topic: validTopic }, "Client subscribed to topic");
   }
-
   /**
    * Unsubscribe client from a topic
    */
