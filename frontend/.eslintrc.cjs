@@ -1,4 +1,16 @@
 module.exports = {
+  overrides: [
+    {
+      files: ["src/**/*.{js,jsx,ts,tsx}"],
+      excludedFiles: ["src/__fixtures__/**", "**/*.test.{js,jsx,ts,tsx}", "**/*.spec.{js,jsx,ts,tsx}"],
+      rules: {
+        "no-restricted-imports": ["error", {
+          patterns: [{ group: ["**/__fixtures__/**", "*__fixtures__*"], message: "Do not import fixture or mock modules in production code (#1269)." }]
+        }]
+      }
+    }
+  ],
+
   env: {
     browser: true,
     es2021: true,
