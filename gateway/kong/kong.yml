@@ -1,7 +1,5 @@
-"""
-Kong Declarative Configuration for RWA Marketplace API
-Defines services, routes, and plugins
-"""
+# Kong Declarative Configuration for RWA Marketplace API
+# Defines services, routes, and plugins
 
 _format_version: "3.0"
 _transform: true
@@ -33,7 +31,13 @@ services:
             config:
               minute: 60
               hour: 1000
-              policy: local
+              policy: redis
+              sync_rate: 0
+              redis:
+                host: __KONG_REDIS_HOST__
+                port: __KONG_REDIS_PORT__
+                timeout: 2000
+                __KONG_REDIS_PASSWORD__
           - name: request-transformer
             config:
               add:
@@ -43,7 +47,7 @@ services:
           - name: cors
             config:
               origins:
-                - "*"
+                __CORS_ORIGINS__
               methods:
                 - GET
                 - OPTIONS
@@ -77,11 +81,20 @@ services:
             config:
               minute: 100
               hour: 2000
-              policy: local
+              policy: redis
+              sync_rate: 0
+              redis:
+                host: __KONG_REDIS_HOST__
+                port: __KONG_REDIS_PORT__
+                timeout: 2000
+                __KONG_REDIS_PASSWORD__
           - name: cors
             config:
               origins:
-                - "*"
+                __CORS_ORIGINS__
+              methods:
+                - GET
+                - OPTIONS
 
       # POST /api/rwa - Create RWA (requires auth)
       - name: post-rwa-create
@@ -99,12 +112,20 @@ services:
               secret_is_base64: false
               algorithms:
                 - HS256
+              claims_to_verify:
+                - exp
           # Rate limiting for write operations (lower limit)
           - name: rate-limiting
             config:
               minute: 10
               hour: 100
-              policy: local
+              policy: redis
+              sync_rate: 0
+              redis:
+                host: __KONG_REDIS_HOST__
+                port: __KONG_REDIS_PORT__
+                timeout: 2000
+                __KONG_REDIS_PASSWORD__
           - name: request-transformer
             config:
               add:
@@ -130,12 +151,20 @@ services:
               secret_is_base64: false
               algorithms:
                 - HS256
+              claims_to_verify:
+                - exp
           # Rate limiting for delete operations
           - name: rate-limiting
             config:
               minute: 5
               hour: 50
-              policy: local
+              policy: redis
+              sync_rate: 0
+              redis:
+                host: __KONG_REDIS_HOST__
+                port: __KONG_REDIS_PORT__
+                timeout: 2000
+                __KONG_REDIS_PASSWORD__
           - name: request-transformer
             config:
               add:
@@ -170,12 +199,11 @@ services:
 consumers:
   - username: admin-user
     custom_id: admin-001
-    credentials:
-      - name: jwt
-        config:
-          algorithm: HS256
-          secret: ${JWT_SECRET}
-          key: admin-key
+    jwt_secrets:
+      - algorithm: HS256
+        key: __JWT_ISSUER__
+        secret: __JWT_SECRET__
+      __JWT_PREVIOUS_CREDENTIAL__
 
   - username: public-user
     custom_id: public-001
@@ -186,7 +214,7 @@ plugins:
   - name: cors
     config:
       origins:
-        - "*"
+        __CORS_ORIGINS__
       methods:
         - GET
         - POST
@@ -214,7 +242,3 @@ plugins:
   - name: prometheus
     config:
       per_uris: true
-
-  # Basic auth for admin API
-  - name: basic-auth
-    config: {}

@@ -102,7 +102,7 @@ only for the paths Kong does not cover.
 |---|-------|-------------|-----------|--------|-----|------|
 | B | Edge nginx (Compose prod) | `nginx/nginx.conf`, `nginx.tls.conf` | `docker compose --profile prod` | 10 r/s per IP, burst 20 nodelay, 50 conns/IP, `limit_req_status 429` | client IP | Coarse outer bound / abuse shield |
 | C | nginx Ingress (k8s) | `k8s/ingress.yaml` | Kubernetes deployment | `limit-rps: 10`, `limit-connections: 20` per IP | client IP | Coarse outer bound / abuse shield |
-| D | Kong gateway *(optional, not deployed)* | `gateway/kong/kong.yml` | Manual `gateway/kong/docker-compose.yml` | `GET /api/rwa` 60/min & 1 000/h; `GET /api/rwa/:id` 100/min & 2 000/h; `POST /api/rwa` 10/min & 100/h; `DELETE /api/rwa/:id` 5/min & 50/h (`policy: local`) | consumer/IP | Alternative dedicated gateway |
+| D | Kong gateway *(optional, not deployed)* | `gateway/kong/kong.rendered.yml` (from `kong.yml`) | Manual `gateway/kong/docker-compose.yml` after `node gateway/kong/render-config.mjs` | `GET /api/rwa` 60/min & 1 000/h; `GET /api/rwa/:id` 100/min & 2 000/h; `POST /api/rwa` 10/min & 100/h; `DELETE /api/rwa/:id` 5/min & 50/h (`policy: redis`, shared counters) | consumer/IP | Alternative dedicated gateway |
 | — | Gateway reference middleware *(reference only)* | `gateway/middleware/rateLimiting.js` | **Never** — not mounted by any entrypoint | Tiers: free 100/h, basic 1 000/h, professional 10 000/h, enterprise 100 000/h + per-endpoint caps | API key / JWT / IP | Reference implementation shipped with the standalone gateway module |
 | **1** | **Backend tiered API limiter — authoritative** | `backend/src/services/rateLimiterService.js`, `backend/src/middleware/rateLimiter.js` (mounted on `/api/*` in `backend/index.js`) | **Always** | free 100 req/min (1 000/h, 10 000/day), premium 1 000/min (10 000/h, 100 000/day), enterprise 10 000/min; anomaly detection, geo limiting and billing hooks | `x-api-key`, else `anon:<ip>` | Authoritative product limits for REST |
 | **2** | **Backend admin write re-check** | `writeLimiter` in `backend/index.js` (admin write routes) | **Always** | Second per-key `checkRateLimit` pass on admin POST/PATCH/DELETE | API key | Defence in depth for writes |
@@ -132,7 +132,12 @@ documented and the limit the other layers must not contradict.
    all rejections return `429` with `Retry-After` and `X-RateLimit-*` headers.
 3. **Kong (D) is an either/or edge.** If deployed, its per-route limits are
    the outer bound for the routes it covers; the backend layers still run and
-   remain authoritative for per-key product limits.
+   remain authoritative for per-key product limits. All Kong plugins use
+   `policy: redis` against the shared Redis instance, so the published limits
+   do not multiply when another gateway node is added; `sync_rate: 0` keeps the
+   shared counter exact. Local counters are not supported;
+   `gateway/kong/render-config.mjs` renders the Redis host/port from
+   `KONG_REDIS_URL` (or `REDIS_URL`, default `redis://redis:6379`).
 4. **Everything else in the repo is inert by default.** The gateway
    reference middleware and the modular-app-only limiters do not run in
    production; do not tune them expecting production effect.
