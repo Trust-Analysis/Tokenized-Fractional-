@@ -15,6 +15,7 @@ images:
 
 patches:
   - path: ingress-patch.yaml
+  - path: metrics-ingress-patch.yaml
   - path: backend-replicas-patch.yaml
   - path: frontend-replicas-patch.yaml
   # One replica per workload: an HPA floor of 2 and a PDB minAvailable of 1

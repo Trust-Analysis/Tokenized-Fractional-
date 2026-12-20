@@ -1,0 +1,6 @@
+# Development only: small single-instance database; no automatic HA failover.
+name_prefix       = "rwa-marketplace-dev"
+plan              = "basic_256mb"
+region            = "oregon"
+postgres_version  = "16"
+high_availability = false

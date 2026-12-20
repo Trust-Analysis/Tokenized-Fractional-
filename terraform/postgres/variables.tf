@@ -6,8 +6,7 @@ variable "name_prefix" {
 
 variable "plan" {
   type        = string
-  description = "Render Postgres plan. `basic_256mb` is suitable for development/staging; production should use a `pro_*` (e.g. `pro_4gb`) or `pro` plan."
-  default     = "basic_256mb"
+  description = "Render Postgres plan. Set explicitly per environment; production should use a production-sized plan such as `pro_4gb`."
 }
 
 variable "region" {
@@ -36,8 +35,7 @@ variable "database_user" {
 
 variable "high_availability" {
   type        = bool
-  description = "Enable Render's high-availability failover. Recommended for production; costs more."
-  default     = false
+  description = "Enable Render's high-availability failover. Set explicitly; production should enable it."
 }
 
 variable "disk_size_gb" {

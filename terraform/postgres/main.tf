@@ -17,8 +17,8 @@ provider "render" {}
 # The PostgreSQL database backing the backend API.
 #
 # Issue #796: this database was previously provisioned by hand and referenced
-# only through DATABASE_URL, so nothing in the repository described its plan,
-# region, version or retention. Managing it here makes those choices reviewable.
+# only through DATABASE_URL. Plan, region, version and availability are managed
+# here; Render manages automated backup/PITR behavior outside this provider.
 resource "render_postgres" "primary" {
   name    = "${var.name_prefix}-postgres"
   plan    = var.plan
@@ -39,4 +39,8 @@ resource "render_postgres" "primary" {
   # An empty list keeps the instance reachable only over Render's private
   # network. Add entries only for hosts that genuinely need public access.
   ip_allow_list = var.ip_allow_list
+
+  lifecycle {
+    prevent_destroy = true
+  }
 }

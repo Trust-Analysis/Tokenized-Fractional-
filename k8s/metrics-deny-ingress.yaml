@@ -1,0 +1,25 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: metrics-deny-ingress
+  namespace: rwa-marketplace
+  labels:
+    app: rwa-marketplace
+    component: ingress
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts:
+        - rwa.example.com
+      secretName: rwa-tls-secret
+  rules:
+    - host: rwa.example.com
+      http:
+        paths:
+          - path: /metrics
+            pathType: Exact
+            backend:
+              service:
+                name: rwa-frontend-svc
+                port:
+                  number: 80
