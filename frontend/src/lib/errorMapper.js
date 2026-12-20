@@ -425,6 +425,14 @@ export const ERROR_CATALOG = [
     ],
   },
   {
+    code: 'TX_TOO_LATE',
+    category: ERROR_CATEGORIES.NETWORK,
+    severity: ERROR_SEVERITIES.WARNING,
+    message: 'Transaction expired before signing or submission completed.',
+    nextStep: 'Approve the Freighter prompt promptly and retry the transaction.',
+    patterns: ['tx_too_late', 'txtoo_late', 'too_late', 'tx toolate'],
+  },
+  {
     code: 'BAD_SEQUENCE',
     category: ERROR_CATEGORIES.NETWORK,
     severity: ERROR_SEVERITIES.ERROR,

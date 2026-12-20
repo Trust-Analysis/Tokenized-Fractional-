@@ -176,7 +176,7 @@ export function useSorobanRead(fnName, args = [], options = {}) {
         networkPassphrase: NETWORK_PASSPHRASE,
       })
         .addOperation(getContract().call(canonicalFn, ...args))
-        .setTimeout(30)
+        .setTimeout(180)
         .build();
 
       const simulation = await withRetry(() => server.simulateTransaction(tx), `simulation (${canonicalFn})`);

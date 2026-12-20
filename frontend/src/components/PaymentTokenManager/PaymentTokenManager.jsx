@@ -59,7 +59,7 @@ export default function PaymentTokenManager({ publicKey }) {
       networkPassphrase: NETWORK_PASSPHRASE,
     })
       .addOperation(contract.call(fnName, ...args))
-      .setTimeout(30)
+      .setTimeout(180)
       .build();
     const simulation = await server.simulateTransaction(tx);
     if (simulation.error) throw new Error(simulation.error);
