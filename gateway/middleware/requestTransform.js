@@ -1,3 +1,11 @@
+export class UnsupportedMediaTypeError extends Error {
+  constructor(message = "Unsupported Media Type") {
+    super(message);
+    this.name = "UnsupportedMediaTypeError";
+    this.statusCode = 415;
+    this.code = "UNSUPPORTED_MEDIA_TYPE";
+  }
+}
 /**
  * Request/Response Transformation Utilities
  * Handles data mapping, validation, and standardization
@@ -183,19 +191,12 @@ export class ResponseTransformer {
  */
 export const TRANSFORMATIONS = {
   // XML to JSON transformation
-  xmlToJson: (xmlString) => {
-    // Use a library like xml2js in production
-    try {
-      return JSON.parse(xmlString);
-    } catch {
-      return null;
-    }
+  xmlToJson: () => {
+    throw new UnsupportedMediaTypeError("XML request bodies are not supported");
   },
 
-  // JSON to XML transformation
-  jsonToXml: (jsonObject) => {
-    // Use a library like js2xmlparser in production
-    return JSON.stringify(jsonObject);
+  jsonToXml: () => {
+    throw new UnsupportedMediaTypeError("XML response serialization is not supported");
   },
 
   // Normalize timestamps
@@ -349,4 +350,25 @@ export function standardizeResponse(req, res, next) {
   };
 
   next();
+}
+
+/**
+ * Reject unsupported request content types (e.g., XML) with HTTP 415.
+ */
+export function enforceSupportedContentType(allowedTypes = ["application/json"]) {
+  const normalizedAllowed = allowedTypes.map((t) => t.toLowerCase());
+  return (req, res, next) => {
+    const rawHeader = req.headers?.["content-type"];
+    if (!rawHeader) return next();
+    const mediaType = String(rawHeader).split(";")[0].trim().toLowerCase();
+    if (!normalizedAllowed.includes(mediaType)) {
+      return res.status(415).json({
+        error: "Unsupported Media Type",
+        message: `Content-Type "${mediaType}" is not supported`,
+        code: "UNSUPPORTED_MEDIA_TYPE",
+        requestId: req.requestId,
+      });
+    }
+    return next();
+  };
 }
