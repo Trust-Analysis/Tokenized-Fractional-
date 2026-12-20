@@ -534,8 +534,103 @@ function matchCatalogEntry(normalizedRaw) {
  *   message: string, nextStep: string, isKnown: boolean, raw: string, operation: string|null,
  * }}
  */
+export function extractStructuredErrorCodes(error) {
+  if (!error || typeof error !== "object") {
+    return { contractCodes: [], rpcCodes: [] };
+  }
+  const contractCodes = new Set();
+  const rpcCodes = new Set();
+
+  const addContract = (value) => {
+    if (value === undefined || value === null || value === "") return;
+    contractCodes.add(String(value).trim().toUpperCase());
+  };
+  const addRpc = (value) => {
+    if (value === undefined || value === null || value === "") return;
+    rpcCodes.add(String(value).trim().toUpperCase());
+  };
+
+  addContract(error.contractErrorCode ?? error.contractCode ?? error.errorCode);
+  addContract(error.data?.contractErrorCode ?? error.data?.contractCode);
+  addRpc(error.rpcCode ?? error.resultCode ?? error.statusCode ?? error.rpcErrorCode);
+
+  if (typeof error.code === "string" && error.code.trim()) {
+    const normalizedCode = error.code.trim().toUpperCase();
+    if (ERROR_CATALOG.some((entry) => entry.code === normalizedCode)) {
+      addContract(normalizedCode);
+    } else {
+      addRpc(normalizedCode);
+    }
+  }
+
+  return {
+    contractCodes: Array.from(contractCodes),
+    rpcCodes: Array.from(rpcCodes),
+  };
+}
+
+function matchStructuredEntry(error, raw, context) {
+  const { contractCodes, rpcCodes } = extractStructuredErrorCodes(error);
+
+  for (const code of contractCodes) {
+    const numeric = Number.parseInt(code, 10);
+    if (!Number.isNaN(numeric) && String(numeric) === code && CONTRACT_ERROR_CODES?.[numeric]) {
+      const known = CONTRACT_ERROR_CODES[numeric];
+      return {
+        code: known.code,
+        category: categoryForCode(known.code),
+        severity: ERROR_SEVERITIES.ERROR,
+        message: known.message,
+        nextStep: known.nextStep,
+        isKnown: true,
+        raw,
+        operation: context.operation ?? null,
+      };
+    }
+    const catalogEntry = ERROR_CATALOG.find(
+      (entry) =>
+        entry.code === code ||
+        (Array.isArray(entry.contractCodes) && entry.contractCodes.map((c) => String(c).toUpperCase()).includes(code)),
+    );
+    if (catalogEntry) {
+      return {
+        code: catalogEntry.code,
+        category: catalogEntry.category,
+        severity: catalogEntry.severity,
+        message: catalogEntry.message,
+        nextStep: catalogEntry.nextStep,
+        isKnown: true,
+        raw,
+        operation: context.operation ?? null,
+      };
+    }
+  }
+
+  for (const code of rpcCodes) {
+    const catalogEntry = ERROR_CATALOG.find(
+      (entry) => Array.isArray(entry.rpcCodes) && entry.rpcCodes.map((c) => String(c).toUpperCase()).includes(code),
+    );
+    if (catalogEntry) {
+      return {
+        code: catalogEntry.code,
+        category: catalogEntry.category,
+        severity: catalogEntry.severity,
+        message: catalogEntry.message,
+        nextStep: catalogEntry.nextStep,
+        isKnown: true,
+        raw,
+        operation: context.operation ?? null,
+      };
+    }
+  }
+
+  return null;
+}
+
 export function mapError(error, context = {}) {
   const raw = extractRawMessage(error);
+  const structured = matchStructuredEntry(error, raw, context);
+  if (structured) return structured;
 
   if (!raw) return buildFallback('', context);
 
