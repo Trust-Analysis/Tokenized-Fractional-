@@ -57,7 +57,7 @@ spec:
               memory: "512Mi"
           livenessProbe:
             httpGet:
-              path: /health
+              path: /livez
               port: 3001
             initialDelaySeconds: 15
             periodSeconds: 20
@@ -65,7 +65,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /health
+              path: /ready
               port: 3001
             initialDelaySeconds: 5
             periodSeconds: 10

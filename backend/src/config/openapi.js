@@ -1,4 +1,5 @@
 import paths from './openapi-paths.js';
+import { healthResponseSchema } from './healthSchema.js';
 
 const openapiDefinition = {
   openapi: '3.1.0',
@@ -184,40 +185,7 @@ Monetary amounts and token/share quantities in purchase and transaction-analytic
           contractId: { type: 'string' },
         },
       },
-      HealthResponse: {
-        type: 'object',
-        required: ['status', 'timestamp', 'dependencies'],
-        properties: {
-          status: { type: 'string', enum: ['ok', 'degraded'], description: 'Overall system status' },
-          timestamp: { type: 'string', format: 'date-time', description: 'Current server time' },
-          dependencies: {
-            type: 'object',
-            properties: {
-              storage: {
-                type: 'object',
-                properties: {
-                  status: { type: 'string', enum: ['ok', 'error'] },
-                },
-              },
-              redis: {
-                type: 'object',
-                properties: {
-                  status: { type: 'string', enum: ['ok', 'error', 'not_configured'] },
-                  message: { type: 'string' },
-                },
-              },
-            },
-          },
-        },
-        example: {
-          status: 'ok',
-          timestamp: '2026-07-29T12:00:00.000Z',
-          dependencies: {
-            storage: { status: 'ok' },
-            redis: { status: 'not_configured' },
-          },
-        },
-      },
+      HealthResponse: healthResponseSchema,
       TimeWindow: {
         type: 'object',
         properties: {

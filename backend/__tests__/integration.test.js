@@ -36,9 +36,10 @@ describe('Integration: backend core API (supertest)', () => {
   test('GET /health reports service health', async () => {
     const res = await request(app).get('/health');
     expect(res.status).toBe(200);
-    expect(res.body).toHaveProperty('serviceName');
-    expect(res.body).toHaveProperty('buildId');
-    expect(res.body.deps.storage.status).toBe('ok');
+    expect(res.body.liveness.status).toBe('alive');
+    expect(res.body.readiness.status).toBe('ready');
+    expect(res.body.service.buildId).toBeDefined();
+    expect(res.body.dependencies.storage.status).toBe('ok');
   });
 
   test('GET /api/rwa returns a paginated list', async () => {

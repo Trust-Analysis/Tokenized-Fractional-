@@ -1,21 +1,39 @@
-const paths = {
-  '/health': {
-    get: {
-      tags: ['Health'],
-      summary: 'System health check',
-      description: 'Returns overall system status, timestamp, and dependency health (storage, Redis). Returns 503 degraded status if Redis is configured but unreachable.',
-      responses: {
-        200: {
-          description: 'System is healthy',
-          content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
-        },
-        503: {
-          description: 'System is degraded (dependency failure)',
-          content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
-        },
+const healthCheck = {
+  get: {
+    tags: ['Health'],
+    summary: 'Liveness and readiness health check',
+    description: 'Returns process liveness, dependency readiness, and build information. HTTP 503 indicates the service is not ready.',
+    responses: {
+      200: {
+        description: 'All configured dependencies are healthy',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+      },
+      503: {
+        description: 'A required dependency is unavailable',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
       },
     },
   },
+};
+
+const livenessCheck = {
+  get: {
+    tags: ['Health'],
+    summary: 'Liveness probe',
+    description: 'Returns the shared health response schema with process liveness. Always returns HTTP 200 while the process can serve requests.',
+    responses: {
+      200: {
+        description: 'The process is alive',
+        content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+      },
+    },
+  },
+};
+
+const paths = {
+  '/health': healthCheck,
+  '/livez': livenessCheck,
+  '/ready': healthCheck,
 
   '/api/admin/verify': {
     get: {
