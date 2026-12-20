@@ -303,7 +303,7 @@ export const routeSchemas = {
   'GET /analytics/overview': {},
   'GET /analytics/volume': { query: analyticsQuerySchema },
   'GET /analytics/popular': {},
-  'GET /analytics/active-users': { query: s.object({ period: s.string().enum(['week', 'month', 'all']).optional() }) },
+  'GET /analytics/active-users': { query: s.object({ period: s.string().enum(['day', 'week', 'month', 'year']).optional() }) },
   'GET /analytics/top-buyers': {},
   'GET /analytics/purchase-trends': { query: analyticsQuerySchema },
   'GET /analytics/asset-performance/:contractId': { params: contractIdParamSchema },

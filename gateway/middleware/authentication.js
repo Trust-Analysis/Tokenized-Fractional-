@@ -6,6 +6,10 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 
+const apiKeyFailures = new Map();
+const API_KEY_FAILURE_LIMIT = 10;
+const API_KEY_FAILURE_WINDOW_MS = 60_000;
+
 const MIN_JWT_SECRET_BYTES = 32;
 
 /**
@@ -24,43 +28,70 @@ function requireJwtSecret() {
 
 const JWT_SECRET = requireJwtSecret();
 
+function clientId(req) {
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function genericApiKeyUnauthorized(req, res) {
+  return res.status(401).json({
+    error: 'Unauthorized',
+    message: 'Invalid API key',
+    code: 'INVALID_API_KEY',
+    requestId: req.requestId,
+  });
+}
+
+function recentFailures(req, now) {
+  const id = clientId(req);
+  const timestamps = (apiKeyFailures.get(id) || []).filter(
+    time => now - time < API_KEY_FAILURE_WINDOW_MS,
+  );
+  apiKeyFailures.set(id, timestamps);
+  return timestamps;
+}
+
+function apiKeyUnauthorized(req, res) {
+  const now = Date.now();
+  const timestamps = recentFailures(req, now);
+  timestamps.push(now);
+
+  if (timestamps.length >= API_KEY_FAILURE_LIMIT) {
+    const retryAfter = Math.ceil(
+      (timestamps[0] + API_KEY_FAILURE_WINDOW_MS - now) / 1000,
+    );
+    res.set('Retry-After', String(Math.max(retryAfter, 1)));
+  }
+
+  return genericApiKeyUnauthorized(req, res);
+}
+
 /**
- * API Key validation middleware
+ * API Key validation middleware. All failures return the same 401 so callers
+ * cannot distinguish malformed keys from unknown keys. Failures are throttled
+ * per client to slow down key probing.
  */
 export function validateApiKey(req, res, next) {
+  const now = Date.now();
+  const timestamps = recentFailures(req, now);
+  if (timestamps.length >= API_KEY_FAILURE_LIMIT) {
+    const retryAfter = Math.ceil(
+      (timestamps[0] + API_KEY_FAILURE_WINDOW_MS - now) / 1000,
+    );
+    res.set('Retry-After', String(Math.max(retryAfter, 1)));
+    return genericApiKeyUnauthorized(req, res);
+  }
+
   const apiKey = req.headers['x-api-key'];
-
-  if (!apiKey) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Missing API key in X-API-Key header',
-      code: 'MISSING_API_KEY',
-      requestId: req.requestId,
-    });
+  if (!apiKey || typeof apiKey !== 'string' || !/^[a-zA-Z0-9\-_]{32,}$/.test(apiKey)) {
+    return apiKeyUnauthorized(req, res);
   }
 
-  // Validate API key format
-  if (!/^[a-zA-Z0-9\-_]{32,}$/.test(apiKey)) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Invalid API key format',
-      code: 'INVALID_API_KEY_FORMAT',
-      requestId: req.requestId,
-    });
-  }
-
-  // Check against stored API keys (implement with database in production)
   const validKeys = process.env.VALID_API_KEYS?.split(',') || [];
   if (!validKeys.includes(apiKey)) {
-    return res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Invalid API key',
-      code: 'INVALID_API_KEY',
-      requestId: req.requestId,
-    });
+    return apiKeyUnauthorized(req, res);
   }
 
-  // Attach user context
+  apiKeyFailures.delete(clientId(req));
   req.auth = {
     method: 'api-key',
     apiKey,

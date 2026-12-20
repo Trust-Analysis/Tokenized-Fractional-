@@ -138,4 +138,42 @@ describe('Enterprise Webhook System (#291)', () => {
       expect(res.body.delivery.status).toBe('success');
     });
   });
+
+  describe('Webhook delivery idempotency', () => {
+    it('keeps the event ID stable across retries and increments only the attempt', async () => {
+      const webhook = webhookService.registerWebhook({
+        url: 'https://example.com/webhook',
+        eventTypes: [WEBHOOK_EVENTS.ASSET_CREATED],
+      });
+
+      webhookService.requestWebhook = jest.fn()
+        .mockResolvedValueOnce({ ok: false, status: 500, text: () => Promise.resolve('') })
+        .mockResolvedValue({ ok: true, status: 200, text: () => Promise.resolve('ok') });
+
+      const result = await webhookService.deliverWebhook(
+        webhook,
+        WEBHOOK_EVENTS.ASSET_CREATED,
+        { contractId: 'C1' },
+      );
+
+      expect(result.status).toBe('success');
+      expect(webhookService.requestWebhook).toHaveBeenCalledTimes(2);
+
+      const calls = webhookService.requestWebhook.mock.calls;
+      const payloads = calls.map(([, options]) => JSON.parse(options.body));
+      const headers = calls.map(([, options]) => options.headers);
+
+      expect(payloads[0].event_id).toBeDefined();
+      expect(payloads[0].id).toBe(payloads[0].event_id);
+      expect(payloads[1].event_id).toBe(payloads[0].event_id);
+      expect(payloads[1].timestamp).toBe(payloads[0].timestamp);
+      expect(payloads.map(p => p.attempt)).toEqual([1, 2]);
+
+      expect(headers[0]['X-Webhook-Delivery']).toBe(payloads[0].event_id);
+      expect(headers[1]['X-Webhook-Delivery']).toBe(payloads[0].event_id);
+      expect(headers[0]['X-Webhook-Event-ID']).toBe(payloads[0].event_id);
+      expect(headers.map(h => h['X-Webhook-Attempt'])).toEqual(['1', '2']);
+      expect(Array.from(webhookService.deliveries.values()).map(d => d.attempt)).toEqual([1, 2]);
+    });
+  });
 });
