@@ -23,8 +23,70 @@ import { onBackgroundError } from '../utils/backgroundTask.js';
  * @param {Object} logger
  * @returns {Router}
  */
+const MAX_PURCHASE_PAGE_SIZE = 100;
+const DEFAULT_PURCHASE_PAGE_SIZE = 20;
+
+export function normalizePurchasePagination(query = {}) {
+  const rawLimit = Number.parseInt(query.limit ?? DEFAULT_PURCHASE_PAGE_SIZE, 10);
+  const rawOffset = Number.parseInt(query.offset ?? 0, 10);
+  const limit = Number.isFinite(rawLimit)
+    ? Math.min(Math.max(rawLimit, 1), MAX_PURCHASE_PAGE_SIZE)
+    : DEFAULT_PURCHASE_PAGE_SIZE;
+  const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+  return { limit, offset };
+}
+
+export function buildPurchaseAggregates(transactions = []) {
+  let totalShares = 0;
+  let totalVolume = 0;
+  for (const tx of transactions) {
+    totalShares += Number.parseFloat(tx.shares_purchased ?? tx.sharesPurchased ?? 0) || 0;
+    totalVolume += Number.parseFloat(tx.total_amount ?? tx.totalAmount ?? 0) || 0;
+  }
+  return {
+    totalPurchases: transactions.length,
+    totalShares,
+    totalVolume,
+  };
+}
+
+function createListingRateLimiter({ windowMs = 60_000, max = 60 } = {}) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = req.ip || req.headers["x-forwarded-for"] || "unknown";
+    const now = Date.now();
+    const entry = hits.get(key);
+    if (!entry || now - entry.windowStart >= windowMs) {
+      hits.set(key, { windowStart: now, count: 1 });
+      return next();
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      return res.status(429).json({ error: "Too many purchase requests", code: "RATE_LIMITED" });
+    }
+    return next();
+  };
+}
+
+function getAuthenticatedCaller(req) {
+  const role = String(req.user?.role ?? req.auth?.role ?? "").toLowerCase();
+  const isAdmin = Boolean(req.apiKey || req.adminVerified || role === "admin" || role === "operator");
+  const tokenAddress = String(
+    req.user?.walletAddress ?? req.user?.wallet_address ?? req.auth?.walletAddress ?? ""
+  ).trim();
+  const challengeAddress = String(req.headers["x-buyer-address"] ?? "").trim();
+  const challengeSig = String(req.headers["x-buyer-signature"] ?? "").trim();
+  const verifiedAddress = req.verifiedBuyerAddress || (challengeAddress && challengeSig ? challengeAddress : tokenAddress);
+  return {
+    isAdmin,
+    address: verifiedAddress ? verifiedAddress.toLowerCase() : "",
+    hasAuth: Boolean(isAdmin || tokenAddress || (challengeAddress && challengeSig) || req.headers.authorization || req.headers["x-api-key"]),
+  };
+}
+
 export function createPurchaseRoutes(transactionService, logger, adminAuth = null) {
   const router = Router();
+  const readLimiter = createListingRateLimiter({ windowMs: 60_000, max: 60 });
 
   const requireAdmin = (req, res, next) => {
     if (adminAuth) {
@@ -230,15 +292,23 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
    * GET /purchases/:transactionId
    * Get purchase details
    */
-  router.get('/:transactionId', async (req, res) => {
+  router.get('/:transactionId', readLimiter, async (req, res) => {
     try {
       const { transactionId } = req.params;
+      const caller = getAuthenticatedCaller(req);
+      if (!caller.hasAuth) {
+        return res.status(401).json({ error: 'Authentication required', code: 'UNAUTHORIZED' });
+      }
 
       const transaction = await transactionService.getTransaction(transactionId);
-
       if (!transaction) {
         logger.warn({ transactionId, requestId: req.requestId }, 'Transaction not found');
         return res.status(404).json({ error: 'Transaction not found' });
+      }
+
+      const buyer = String(transaction.buyer_address ?? "").toLowerCase();
+      if (!caller.isAdmin && (!caller.address || caller.address !== buyer)) {
+        return res.status(403).json({ error: 'Forbidden', code: 'FORBIDDEN' });
       }
 
       const result = {
@@ -267,27 +337,33 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
     }
   });
 
-  /**
-   * GET /purchases/contract/:contractId
-   * Get recent purchases for a specific asset
-   *
-   * Query:
-   * - limit: number of records (default: 20, max: 100)
-   * - offset: pagination offset (default: 0)
-   */
-  router.get('/contract/:contractId', async (req, res) => {
+  router.get('/contract/:contractId', readLimiter, async (req, res) => {
     try {
       const { contractId } = req.params;
-      const limit = Math.min(parseInt(req.query.limit) || 20, 100);
-      const offset = parseInt(req.query.offset) || 0;
+      const { limit, offset } = normalizePurchasePagination(req.query);
+      const caller = getAuthenticatedCaller(req);
 
       const transactions = await transactionService.getContractTransactions(
         contractId,
         limit,
-        offset
+        offset,
       );
+      const list = Array.isArray(transactions) ? transactions : [];
+      const aggregates = buildPurchaseAggregates(list);
 
-      const result = transactions.map(tx => ({
+      if (!caller.isAdmin && !caller.address) {
+        return res.json({
+          contractId,
+          aggregates,
+          pagination: { limit, offset, count: 0 },
+        });
+      }
+
+      const visible = caller.isAdmin
+        ? list
+        : list.filter((tx) => String(tx.buyer_address ?? "").toLowerCase() === caller.address);
+
+      const result = visible.map((tx) => ({
         transactionId: tx.transaction_id,
         buyerAddress: tx.buyer_address,
         sharesPurchased: formatDecimalString(tx.shares_purchased),
@@ -297,14 +373,10 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
         createdAt: tx.created_at,
       }));
 
-      logger.info({
-        contractId,
-        count: result.length,
-        requestId: req.requestId,
-      }, 'Contract purchases retrieved');
-
+      logger.info({ contractId, count: result.length, requestId: req.requestId }, 'Contract purchases retrieved');
       res.json({
         data: result,
+        aggregates,
         pagination: { limit, offset, count: result.length },
       });
     } catch (error) {
@@ -315,6 +387,5 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
       });
     }
   });
-
   return router;
 }
