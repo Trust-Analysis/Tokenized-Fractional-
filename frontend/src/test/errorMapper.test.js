@@ -243,3 +243,35 @@ describe('Issue #720: raw RPC/contract error messages are translated for end use
     });
   });
 });
+
+describe('errorMapper structured codes and overlap tests (#1272)', () => {
+  it('maps every ERROR_CATALOG entry by structured code despite reworded messages', () => {
+    for (const entry of ERROR_CATALOG) {
+      const mapped = mapError({
+        code: entry.code,
+        message: 'unrecognized reworded panic string with no substring match',
+      });
+      expect(mapped.code).toBe(entry.code);
+      expect(mapped.category).toBe(entry.category);
+      expect(mapped.isKnown).toBe(true);
+    }
+  });
+
+  it('extracts structured contract and RPC codes without mutating raw message fallback', () => {
+    const extracted = extractStructuredErrorCodes({
+      contractErrorCode: 'INSUFFICIENT_SHARES',
+      rpcCode: 'TX_FAILED',
+      message: 'HostError: Error(Contract, #8)',
+    });
+    expect(extracted.contractCodes).toContain('INSUFFICIENT_SHARES');
+    expect(extracted.rpcCodes).toContain('TX_FAILED');
+  });
+
+  it('prevents overlapping substring messages from overriding structured contract codes', () => {
+    const mapped = mapError({
+      contractErrorCode: 'INSUFFICIENT_AVAILABLE_SHARES',
+      message: 'marketplace is paused — synthetic overlap message',
+    });
+    expect(mapped.code).toBe('INSUFFICIENT_AVAILABLE_SHARES');
+  });
+});
