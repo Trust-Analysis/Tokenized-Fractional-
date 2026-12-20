@@ -59,6 +59,29 @@ export const WS_EVENT_TYPES = {
  * WebSocket Manager - Manages connections and broadcasts events
  * Enhanced with DLQ for message reliability and sequence tracking
  */
+const PUBLIC_WS_TOPICS = new Set(["marketplace-status", "assets", "market:public"]);
+
+function getAllowedWsOrigins(env = process.env) {
+  const raw = env.ALLOWED_ORIGINS || env.CORS_ORIGIN || "";
+  return raw.split(",").map((v) => v.trim()).filter(Boolean);
+}
+
+export function isWsOriginAllowed(origin, env = process.env) {
+  const allowlist = getAllowedWsOrigins(env);
+  if (allowlist.length === 0) return env.NODE_ENV !== "production";
+  if (!origin) return false;
+  return allowlist.includes(origin);
+}
+
+export function extractWsAuthContext(req) {
+  if (!req) return { token: null, tenantId: null, authenticated: false };
+  const authHeader = req.headers?.authorization || "";
+  const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const url = new URL(req.url || "/ws", "http://localhost");
+  const token = bearer || url.searchParams.get("token") || url.searchParams.get("ticket") || "";
+  const tenantId = req.headers?.["x-tenant-id"] || url.searchParams.get("tenantId") || null;
+  return { token: token || null, tenantId, authenticated: Boolean(token) };
+}
 export class WebSocketManager {
   /**
    * @param {Object} [options]
@@ -93,10 +116,20 @@ export class WebSocketManager {
    * Initialize WebSocket server attached to HTTP server
    */
   initialize(server) {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.wss = new WebSocketServer({
+      server,
+      path: '/ws',
+      verifyClient: (info, done) => {
+        const origin = info.req?.headers?.origin;
+        if (!isWsOriginAllowed(origin)) {
+          return done(false, 403, "Forbidden: origin not allowed");
+        }
+        return done(true);
+      },
+    });
 
-    this.wss.on('connection', (ws) => {
-      this.registerConnection(ws);
+    this.wss.on('connection', (ws, req) => {
+      this.registerConnection(ws, req);
     });
 
     this.wss.on('close', () => {
@@ -117,9 +150,10 @@ export class WebSocketManager {
    * state and event handlers. Split out of initialize() so tests can drive it
    * directly. Returns the generated clientId.
    */
-  registerConnection(ws) {
+  registerConnection(ws, req = null) {
     const clientId = this.generateClientId();
-    logger.info({ clientId }, 'WebSocket client connected');
+    const auth = extractWsAuthContext(req);
+    logger.info({ clientId, tenantId: auth.tenantId, authenticated: auth.authenticated }, 'WebSocket client connected');
 
     const client = {
       ws,
@@ -129,6 +163,8 @@ export class WebSocketManager {
       rateLimiter: new WsConnectionRateLimiter(this.rateLimitConfig, this.now),
       lastRateLimitWarningAt: Number.NEGATIVE_INFINITY,
       isAlive: true, // set false on each heartbeat tick, back to true on pong
+      tenantId: auth.tenantId,
+      authenticated: auth.authenticated,
     };
 
     this.clients.set(clientId, client);
@@ -360,6 +396,16 @@ export class WebSocketManager {
   subscribe(clientId, topic) {
     const client = this.clients.get(clientId);
     if (!client) return;
+    if (topic && !PUBLIC_WS_TOPICS.has(topic) && !client.authenticated) {
+      this.send(client.ws, {
+        type: WS_EVENT_TYPES.ERROR,
+        code: "UNAUTHORIZED",
+        message: "Authentication token or ticket required for non-public topic",
+        topic,
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
 
     client.subscriptions.add(topic);
 
