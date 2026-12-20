@@ -18,7 +18,11 @@ All API routes (except admin rate-limit management) are rate-limited by configur
 
 ## Pagination
 
-List endpoints use cursor-based pagination. Cursors are HMAC-signed base64url-encoded tokens. Pass \`after\` to get the next page or \`before\` to get the previous page. Each response includes \`pagination\` with \`nextCursor\` and \`prevCursor\` when available.`,
+List endpoints use cursor-based pagination. Cursors are HMAC-signed base64url-encoded tokens. Pass \`after\` to get the next page or \`before\` to get the previous page. Each response includes \`pagination\` with \`nextCursor\` and \`prevCursor\` when available.
+
+## Monetary amounts
+
+Monetary amounts and token/share quantities in purchase and transaction-analytics responses (\`/purchases\`, \`/analytics/*\`) are decimal strings (never JSON numbers), preserving database NUMERIC precision. They are plain base-10 decimal strings such as \`"1000000000000000.00000001"\`; the \`*Formatted\` variants are display strings prefixed with \`$\`.`,
     contact: {
       name: 'Tokenized Fractional Team',
       url: 'https://github.com/damzempire/Tokenized-Fractional-',

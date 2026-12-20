@@ -292,8 +292,10 @@ class WebhookService {
       w => w.active && (w.eventTypes.includes('*') || w.eventTypes.includes(eventType))
     );
 
+    const eventId = randomUUID();
+    const timestamp = new Date().toISOString();
     const deliveryPromises = matchingWebhooks.map(webhook =>
-      this.deliverWebhook(webhook, eventType, eventData)
+      this.deliverWebhook(webhook, eventType, eventData, 1, eventId, timestamp)
     );
 
     return Promise.all(deliveryPromises);
@@ -301,13 +303,24 @@ class WebhookService {
 
   /**
    * Execute webhook delivery with retry logic and backoff.
+   * eventId and timestamp stay constant for every attempt of the same event;
+   * only attempt changes, allowing receivers to deduplicate safely.
    */
-  async deliverWebhook(webhook, eventType, eventData, attempt = 1) {
-    const deliveryId = randomUUID();
-    const timestamp = new Date().toISOString();
-    
+  async deliverWebhook(
+    webhook,
+    eventType,
+    eventData,
+    attempt = 1,
+    eventId = randomUUID(),
+    timestamp = new Date().toISOString(),
+  ) {
+    const deliveryId = eventId;
+    const logId = `${eventId}:${attempt}`;
+
     let payload = {
-      id: deliveryId,
+      id: eventId,
+      event_id: eventId,
+      attempt,
       event: eventType,
       timestamp,
       data: eventData,
@@ -325,7 +338,9 @@ class WebhookService {
     const signature = this.generateSignature(bodyString, webhook.secret);
 
     const deliveryLog = {
-      id: deliveryId,
+      id: logId,
+      deliveryId,
+      eventId,
       webhookId: webhook.id,
       url: webhook.url,
       eventType,
@@ -349,6 +364,8 @@ class WebhookService {
         'X-Webhook-Signature': `sha256=${signature}`,
         'X-Webhook-Event': eventType,
         'X-Webhook-Delivery': deliveryId,
+        'X-Webhook-Event-ID': eventId,
+        'X-Webhook-Attempt': String(attempt),
         'X-Webhook-Encrypted': isEncrypted ? 'true' : 'false',
         'User-Agent': 'RWA-Platform-Webhook/1.0',
       };
@@ -402,7 +419,7 @@ class WebhookService {
       }
       deliveryLog.status = 'failed';
       deliveryLog.error = err.message;
-      this.deliveries.set(deliveryId, deliveryLog);
+      this.deliveries.set(logId, deliveryLog);
       this.enforceDeliveryRetention();
 
       this.logger.warn(
@@ -419,6 +436,17 @@ class WebhookService {
       }
 
       return deliveryLog;
+    }
+  }
+
+  enforceDeliveryRetention() {
+    const excess = this.deliveries.size - this.maxDeliveryLogs;
+    if (excess <= 0) return;
+
+    const oldestFirst = Array.from(this.deliveries.entries())
+      .sort((a, b) => new Date(a[1].timestamp) - new Date(b[1].timestamp));
+    for (const [id] of oldestFirst.slice(0, excess)) {
+      this.deliveries.delete(id);
     }
   }
 
@@ -463,7 +491,14 @@ class WebhookService {
       throw new Error('Webhook configuration no longer exists');
     }
 
-    return this.deliverWebhook(webhook, existing.eventType, { replayedFrom: deliveryId }, 1);
+    return this.deliverWebhook(
+      webhook,
+      existing.eventType,
+      { replayedFrom: deliveryId },
+      existing.attempt + 1,
+      existing.eventId,
+      existing.timestamp,
+    );
   }
 
   /**
