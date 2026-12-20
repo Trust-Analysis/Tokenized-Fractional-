@@ -1,0 +1,57 @@
+name: Soroban TTL Keeper
+
+on:
+  schedule:
+    # Runs daily at 03:00 UTC
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run without submitting extend transactions'
+        required: false
+        default: 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  extend-ttl:
+    name: Monitor & Extend Soroban Contract TTLs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install Stellar CLI
+        run: |
+          cargo install --locked stellar-cli || true
+
+      - name: Check and extend TTLs
+        env:
+          SOROBAN_NETWORK: ${{ vars.SOROBAN_NETWORK || 'testnet' }}
+          SOROBAN_RPC_URL: ${{ vars.SOROBAN_RPC_URL || 'https://soroban-testnet.stellar.org' }}
+          CONTRACT_ID: ${{ vars.CONTRACT_ID }}
+          WASM_HASH: ${{ vars.WASM_HASH }}
+          TRACKED_KEYS: ${{ vars.TRACKED_KEYS }}
+          TTL_ALERT_DAYS: '14'
+          KEEPER_SECRET_KEY: ${{ secrets.KEEPER_SECRET_KEY }}
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            node scripts/check-and-extend-ttl.mjs --dry-run
+          else
+            node scripts/check-and-extend-ttl.mjs
+          fi
+
+      - name: Upload TTL Metrics Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soroban-ttl-metrics
+          path: ttl-metrics.prom
+          retention-days: 30

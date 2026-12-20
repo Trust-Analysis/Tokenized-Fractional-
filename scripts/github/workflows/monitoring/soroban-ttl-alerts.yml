@@ -1,0 +1,11 @@
+groups:
+  - name: soroban_ttl
+    rules:
+      - alert: SorobanContractTtlLow
+        expr: soroban_contract_ttl_remaining_days < 14
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "Soroban contract TTL below 14 days"
+          description: "Contract {{ $labels.contract }} ({{ $labels.entry }}) on {{ $labels.network }} has {{ $value }} days of TTL remaining."
