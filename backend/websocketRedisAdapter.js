@@ -275,7 +275,8 @@ export class WebSocketRedisAdapter {
           try {
             client.disconnect?.();
           } catch {
-            /* ignore */
+            // Last-resort disconnect during shutdown after quit() failed;
+            // the client is being discarded either way.
           }
         }
       }),

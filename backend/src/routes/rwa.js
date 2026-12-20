@@ -16,6 +16,7 @@ import {
   buildSearchIndex, scoreSearch, syncSearchIndex,
 } from '../services/dataService.js';
 import { fireWebhooks } from '../services/webhookService.js';
+import { encodeCsvField } from '../utils/outputEncoding.js';
 import { cacheGet, cacheSet, cacheDel } from '../../cache.js';
 import {
   uploadToIPFS,
@@ -34,6 +35,7 @@ import {
 } from '../validators/rwaValidator.js';
 import { ASSET_STATUS, WEBHOOK_EVENTS } from '../config.js';
 import { logger } from '../../logger.js';
+import { onBackgroundError } from '../utils/backgroundTask.js';
 
 // ── multer setup ──────────────────────────────────────────────────────────────
 const upload = multer({
@@ -123,8 +125,9 @@ v1.get('/rwa/export', adminAuth, (req, res) => {
 
   if (format === 'csv') {
     const cols = ['contractId', 'id', 'title', 'location', 'description', 'assetType', 'imageUrl', 'totalValuation', 'createdAt', 'updatedAt'];
-    const escape = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = [cols.join(','), ...assets.map(a => cols.map(c => escape(a[c])).join(','))];
+    // Values are stored as raw text (issue #1256); encode for the CSV context
+    // here: RFC 4180 quoting plus a formula-injection guard.
+    const rows = [cols.join(','), ...assets.map(a => cols.map(c => encodeCsvField(a[c])).join(','))];
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     return res.send(rows.join('\r\n'));
   }
@@ -215,7 +218,7 @@ v1.get('/rwa', (req, res) => {
   assets = assets.slice((pageNum - 1) * pageSize, pageNum * pageSize);
 
   res.json({ data: assets, pagination: { total, page: pageNum, limit: pageSize, totalPages } });
-  cacheSet('rwa:all', { data: assets, pagination: { total, page: pageNum, limit: pageSize, totalPages } }).catch(() => {});
+  cacheSet('rwa:all', { data: assets, pagination: { total, page: pageNum, limit: pageSize, totalPages } }).catch(onBackgroundError('cache.set', { log: req.log ?? logger, context: { key: 'rwa:all' } }));
 });
 
 // ── GET /rwa/search ───────────────────────────────────────────────────────────
@@ -365,7 +368,7 @@ v1.get('/rwa/:contractId', async (req, res) => {
   }
 
   const result = { contractId, ...asset };
-  cacheSet(cacheKey(contractId), result).catch(() => {});
+  cacheSet(cacheKey(contractId), result).catch(onBackgroundError('cache.set', { log: req.log ?? logger, context: { contractId } }));
   res.json(result);
 });
 
@@ -468,9 +471,9 @@ v1.post('/rwa', adminAuth, writeLimiter, async (req, res) => {
 
   saveData(data);
 
-  cacheDel('rwa:all').catch(() => {});
+  cacheDel('rwa:all').catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { key: 'rwa:all' } }));
   syncSearchIndex();
-  fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...data[contractId] }).catch(() => {});
+  fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.CREATED } }));
 
   req.log?.info({ contractId }, 'Asset created/updated');
   res.status(201).json({ contractId, ...data[contractId] });
@@ -549,9 +552,9 @@ v1.post('/rwa/tokenize', adminAuth, writeLimiter, upload.fields([
     };
     saveData(data);
 
-    cacheDel('rwa:all', cacheKey(contractId)).catch(() => {});
+    cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
     syncSearchIndex();
-    fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...data[contractId] }).catch(() => {});
+    fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.CREATED } }));
 
     req.log?.info({ contractId, metadataCid: ipfsResult.metadataCid }, 'Asset tokenized with IPFS & Soroban');
     res.status(201).json({
@@ -649,9 +652,9 @@ v1.delete('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
   delete data[contractId];
   saveData(data);
 
-  cacheDel('rwa:all', cacheKey(contractId)).catch(() => {});
+  cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
   syncSearchIndex();
-  fireWebhooks(WEBHOOK_EVENTS.DELETED, deleted).catch(() => {});
+  fireWebhooks(WEBHOOK_EVENTS.DELETED, deleted).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.DELETED } }));
 
   req.log?.info({ contractId }, 'Asset deleted');
   res.json({ message: 'Asset metadata deleted', contractId });
@@ -711,9 +714,9 @@ v1.patch('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
   data[contractId].updatedAt = new Date().toISOString();
   saveData(data);
 
-  cacheDel('rwa:all', cacheKey(contractId)).catch(() => {});
+  cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
   syncSearchIndex();
-  fireWebhooks(WEBHOOK_EVENTS.UPDATED, { contractId, ...data[contractId] }).catch(() => {});
+  fireWebhooks(WEBHOOK_EVENTS.UPDATED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.UPDATED } }));
 
   req.log?.info({ contractId, fields: Object.keys(patch) }, 'Asset partially updated');
   res.json({ contractId, ...data[contractId] });
@@ -753,7 +756,7 @@ v1.post('/rwa/:contractId/documents', adminAuth, writeLimiter, upload.single('do
     data[contractId].updatedAt = new Date().toISOString();
     saveData(data);
 
-    cacheDel('rwa:all', cacheKey(contractId)).catch(() => {});
+    cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
     req.log?.info({ contractId, cid }, 'Document uploaded to IPFS');
     res.json({ contractId, document: docEntry, documents: data[contractId].documents });
   } catch (err) {
@@ -789,8 +792,8 @@ v1.post('/rwa/:contractId/approve', adminAuth, writeLimiter, async (req, res) =>
   data[contractId].updatedAt  = new Date().toISOString();
   saveData(data);
 
-  cacheDel('rwa:all', cacheKey(contractId)).catch(() => {});
-  fireWebhooks(WEBHOOK_EVENTS.APPROVED, { contractId, ...data[contractId] }).catch(() => {});
+  cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
+  fireWebhooks(WEBHOOK_EVENTS.APPROVED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.APPROVED } }));
   req.log?.info({ contractId }, 'Asset approved');
   res.json({ contractId, ...data[contractId] });
 });
@@ -807,8 +810,8 @@ v1.post('/rwa/:contractId/reject', adminAuth, writeLimiter, async (req, res) => 
   data[contractId].updatedAt  = new Date().toISOString();
   saveData(data);
 
-  cacheDel('rwa:all', cacheKey(contractId)).catch(() => {});
-  fireWebhooks(WEBHOOK_EVENTS.REJECTED, { contractId, ...data[contractId] }).catch(() => {});
+  cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
+  fireWebhooks(WEBHOOK_EVENTS.REJECTED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.REJECTED } }));
   req.log?.info({ contractId }, 'Asset rejected');
   res.json({ contractId, ...data[contractId] });
 });

@@ -13,7 +13,8 @@
  *   - Total purchase volume in USD/payment tokens (gauge)
  *   - Total unique buyers (gauge)
  *   - Purchases processed counter (counter by status)
- * - Active WebSocket connections (gauge)
+ * - Active WebSocket connections (gauge, kept accurate by the heartbeat, issue #1249)
+ * - WebSocket heartbeat terminations, rate-limit drops and disconnects (counters, #1249/#1250)
  * - Database connection pool utilization (gauges)
  * - Disk usage on the volume holding DATA_FILE (gauge, issue #801)
  * - WebSocket dead-letter-queue size, drops and failures (gauges, issue #902)
@@ -86,13 +87,63 @@ export const websocketActiveConnections = getOrRegister(promClient.Gauge, {
   help: 'Current number of active WebSocket client connections',
   collect() {
     try {
-      const activeCount = wsManager && wsManager.clients ? wsManager.clients.size : 0;
+      let activeCount = 0;
+      if (wsManager && typeof wsManager.getConnectedClientCount === 'function') {
+        activeCount = wsManager.getConnectedClientCount();
+      } else if (wsManager && wsManager.clients) {
+        activeCount = wsManager.clients.size;
+      }
       this.set(activeCount);
     } catch {
       this.set(0);
     }
   },
 });
+
+// ── 3b. WebSocket heartbeat & rate-limit counters (issues #1249, #1250) ──────
+// The WebSocketManager keeps cumulative counts; on scrape each counter is
+// advanced by however much the manager's count grew since the last scrape.
+function wsManagerCounter(config, counterKey) {
+  let lastSeen = 0;
+  return getOrRegister(promClient.Counter, {
+    ...config,
+    collect() {
+      try {
+        const current = wsManager?.counters?.[counterKey] ?? 0;
+        if (current > lastSeen) {
+          this.inc(current - lastSeen);
+        }
+        lastSeen = current;
+      } catch {
+        // leave the counter where it is
+      }
+    },
+  });
+}
+
+export const websocketHeartbeatTerminations = wsManagerCounter(
+  {
+    name: 'websocket_heartbeat_terminations_total',
+    help: 'WebSocket connections terminated for missing a protocol-level heartbeat',
+  },
+  'heartbeatTerminations',
+);
+
+export const websocketRateLimitedFrames = wsManagerCounter(
+  {
+    name: 'websocket_rate_limited_frames_total',
+    help: 'Incoming WebSocket frames dropped by the per-connection token bucket',
+  },
+  'rateLimitedFrames',
+);
+
+export const websocketRateLimitDisconnects = wsManagerCounter(
+  {
+    name: 'websocket_rate_limit_disconnects_total',
+    help: 'WebSocket connections closed (1008) for repeatedly exceeding the rate limit',
+  },
+  'rateLimitDisconnects',
+);
 
 // ── 4. Database Connection Pool Utilization ──────────────────────────────────
 export const dbPoolUtilization = getOrRegister(promClient.Gauge, {

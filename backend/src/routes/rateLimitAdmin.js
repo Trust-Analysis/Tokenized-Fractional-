@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { onBackgroundError } from '../utils/backgroundTask.js';
 
 export function createRateLimitAdminRoutes(rateLimiterService, adminAuth, options = {}) {
   const router = Router();
@@ -208,7 +209,11 @@ export function createRateLimitAdminRoutes(rateLimiterService, adminAuth, option
       rateLimiterService.configureApiKey(apiKey, tier, rest);
 
       if (billingService) {
-        billingService.createSubscription(apiKey, tier, rest).catch(() => {});
+        billingService.createSubscription(apiKey, tier, rest).catch(onBackgroundError('billing.createSubscription', {
+          log: req.log,
+          level: 'error',
+          context: { apiKeyPrefix: `${apiKey.slice(0, 8)}...`, tier },
+        }));
       }
 
       req.log?.info({ apiKey: apiKey.slice(0, 8) + '...', tier }, 'API key rate limit configured');

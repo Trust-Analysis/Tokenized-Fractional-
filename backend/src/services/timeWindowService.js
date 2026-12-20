@@ -8,9 +8,90 @@
  * - Logging time window lifecycle events (created, updated, cancelled, bought, expired)
  * - Querying time window analytics (volume, participation, utilization)
  * - Time window governance tracking (who performed what action, when)
+ *
+ * Timestamps & ordering (issue #1259):
+ * - `created_at` is set by the database (`DEFAULT now()` / `knex.fn.now()`),
+ *   never by the application, so events written by app instances whose clocks
+ *   disagree still share one clock.
+ * - Keyset pagination orders by (created_at, id). `id` is the table's
+ *   identity column: unique and monotonically allocated, so rows with equal
+ *   timestamps (a whole transaction shares one `now()`) are neither skipped
+ *   nor repeated across pages.
+ * - The cursor carries the row `id`; the comparison reads that row's exact
+ *   `created_at` back from the database, so microsecond precision is never
+ *   lost to a millisecond JavaScript Date round trip.
+ *
+ * Query validation (issue #1258): `from` / `to`, `limit` and cursors are
+ * validated up front; bad input throws QueryValidationError (HTTP 400).
  */
 
 import { randomUUID } from 'crypto';
+import { QueryValidationError, validateDateRange, validateLimit } from '../validators/dateRangeValidator.js';
+
+export { QueryValidationError };
+
+const TABLE = 'time_window_events';
+const MAX_CURSOR_LENGTH = 512;
+
+/**
+ * Normalise a created_at value from either driver to an ISO-8601 string.
+ * pg returns Date objects; better-sqlite3 returns "YYYY-MM-DD HH:MM:SS" (UTC).
+ */
+export function toIsoTimestamp(value) {
+  if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'number') return new Date(value).toISOString();
+  if (typeof value === 'string') {
+    const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value);
+    const date = new Date(hasZone ? value.replace(' ', 'T') : `${value.replace(' ', 'T')}Z`);
+    if (!Number.isNaN(date.getTime())) return date.toISOString();
+  }
+  return null;
+}
+
+/** Encode an opaque keyset cursor for a row. */
+export function encodeCursor(row) {
+  return Buffer.from(JSON.stringify({ v: 2, id: Number(row.id), t: toIsoTimestamp(row.created_at) })).toString('base64url');
+}
+
+/**
+ * Decode a cursor.
+ *
+ * Returns `{ id, t }` for v2 cursors, or `{ legacyEventId }` for the old
+ * `<event_id>:<iso>` format (still accepted so links already handed out keep
+ * working; it is resolved to an id by looking the event up).
+ *
+ * @throws {QueryValidationError}
+ */
+export function decodeCursor(cursor, field) {
+  const invalid = () => new QueryValidationError(`"${field}" is not a valid pagination cursor`, { field, code: 'invalid_cursor' });
+  if (typeof cursor !== 'string' || cursor.length === 0 || cursor.length > MAX_CURSOR_LENGTH) throw invalid();
+
+  let text;
+  try {
+    text = Buffer.from(cursor, 'base64url').toString('utf-8');
+  } catch {
+    throw invalid();
+  }
+
+  if (text.startsWith('{')) {
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw invalid();
+    }
+    if (!parsed || parsed.v !== 2 || !Number.isSafeInteger(parsed.id) || parsed.id < 1) throw invalid();
+    const t = parsed.t == null ? null : toIsoTimestamp(parsed.t);
+    return { id: parsed.id, t };
+  }
+
+  // Legacy "<event_id>:<created_at ISO>". The old decoder split on every ":",
+  // which truncated the timestamp to its hour; only the event id is used now.
+  const sep = text.indexOf(':');
+  const legacyEventId = sep > 0 ? text.slice(0, sep) : '';
+  if (!/^twe_[0-9a-f]{1,40}$/i.test(legacyEventId)) throw invalid();
+  return { legacyEventId };
+}
 
 /** Time window event types */
 export const TIME_WINDOW_EVENTS = {
@@ -52,8 +133,11 @@ export class TimeWindowService {
         window_id: String(data.windowId),
         admin_address: data.adminAddress || null,
         buyer_address: data.buyerAddress || null,
-        details: data.details || {},
-        created_at: new Date(),
+        // Serialised explicitly: node-postgres does the same for jsonb, and
+        // SQLite (dev/test) cannot bind a plain object.
+        details: JSON.stringify(data.details || {}),
+        // created_at / updated_at are deliberately omitted: the column
+        // defaults (now()) apply, so the database clock is the only clock.
       }).returning('*');
 
       this.logger.info({
@@ -86,7 +170,7 @@ export class TimeWindowService {
     return this.db('time_window_events')
       .where('contract_id', contractId)
       .where('window_id', String(windowId))
-      .orderBy('created_at', 'desc')
+      .orderBy([{ column: 'created_at', order: 'desc' }, { column: 'id', order: 'desc' }])
       .limit(limit)
       .offset(offset);
   }
@@ -104,22 +188,21 @@ export class TimeWindowService {
    * @returns {Promise<Object[]>}
    */
   async getAssetWindowEvents(contractId, options = {}) {
-    const { eventType, from, to, limit = 100, offset = 0 } = options;
+    const { eventType, limit = 100, offset = 0 } = options;
+    const range = validateDateRange({ from: options.from, to: options.to });
 
-    let query = this.db('time_window_events')
+    let query = this.db(TABLE)
       .where('contract_id', contractId);
 
     if (eventType) {
       query = query.where('event_type', eventType);
     }
-    if (from) {
-      query = query.where('created_at', '>=', new Date(from));
-    }
-    if (to) {
-      query = query.where('created_at', '<=', new Date(to));
-    }
+    query = this._applyRange(query, range);
 
-    return query.orderBy('created_at', 'desc').limit(limit).offset(offset);
+    return query
+      .orderBy([{ column: 'created_at', order: 'desc' }, { column: 'id', order: 'desc' }])
+      .limit(limit)
+      .offset(offset);
   }
 
   /**
@@ -225,7 +308,9 @@ export class TimeWindowService {
 
     const dailyMap = {};
     for (const event of events) {
-      const date = event.created_at.toISOString().slice(0, 10);
+      const iso = toIsoTimestamp(event.created_at);
+      if (!iso) continue;
+      const date = iso.slice(0, 10);
       if (!dailyMap[date]) {
         dailyMap[date] = { date, purchases: 0, sharesSold: 0, volume: 0, events: 0 };
       }
@@ -241,59 +326,64 @@ export class TimeWindowService {
   }
 
   /**
-   * Get events for a time window using cursor-based pagination
-   *
-   * @param {string} contractId
-   * @param {string|number} windowId
-   * @param {Object} [options]
-   * @param {number} [options.limit=50]
-   * @param {string} [options.after] - Cursor for forward pagination
-   * @param {string} [options.before] - Cursor for backward pagination
-   * @returns {Promise<{data: Object[], pagination: Object}>}
+   * Bind a validated date range. Dates are bound as ISO strings, which both
+   * PostgreSQL (timestamptz) and SQLite compare correctly.
    */
-  async getWindowEventsCursor(contractId, windowId, options = {}) {
-    const { limit = 50, after, before } = options;
+  _applyRange(query, { from, to }) {
+    let q = query;
+    if (from) q = q.where('created_at', '>=', from.toISOString());
+    if (to) q = q.where('created_at', '<=', to.toISOString());
+    return q;
+  }
 
-    let query = this.db('time_window_events')
-      .where('contract_id', contractId)
-      .where('window_id', String(windowId));
+  /**
+   * Resolve a decoded cursor to the (id, fallback timestamp) pair used in the
+   * keyset comparison. Legacy cursors are looked up by event_id.
+   */
+  async _resolveCursor(decoded, field) {
+    if (decoded.legacyEventId) {
+      const row = await this.db(TABLE).select('id', 'created_at').where('event_id', decoded.legacyEventId).first();
+      if (!row) {
+        throw new QueryValidationError(`"${field}" refers to an event that no longer exists`, { field, code: 'invalid_cursor' });
+      }
+      return { id: Number(row.id), t: toIsoTimestamp(row.created_at) };
+    }
+    return decoded;
+  }
 
-    const countQuery = this.db('time_window_events')
-      .where('contract_id', contractId)
-      .where('window_id', String(windowId))
-      .count('* as total').first();
-
-    const [{ total }] = await countQuery;
-    const totalCount = parseInt(total);
-
-    if (after) {
-      const cursor = Buffer.from(after, 'base64url').toString('utf-8');
-      const [eventId, createdAt] = cursor.split(':');
-      query = query.where(function () {
-        this.where('created_at', '<', new Date(createdAt))
-          .orWhere(function () {
-            this.where('created_at', '=', new Date(createdAt))
-              .andWhere('event_id', '<', eventId);
-          });
-      });
+  /**
+   * Shared keyset pagination over (created_at, id), newest first.
+   *
+   * The comparison uses the cursor row's own created_at, read inside the same
+   * statement, so no timestamp ever round-trips through a millisecond Date.
+   * If that row was removed, the timestamp embedded in the cursor is used.
+   *
+   * @param {Function} applyFilters - (query) => query, adds the WHERE filters
+   * @param {Object} options - { limit, after, before }
+   */
+  async _keysetPage(applyFilters, { limit, after, before }) {
+    if (after && before) {
+      throw new QueryValidationError('Use either "after" or "before", not both', { field: 'before', code: 'invalid_cursor' });
     }
 
-    if (before) {
-      const cursor = Buffer.from(before, 'base64url').toString('utf-8');
-      const [eventId, createdAt] = cursor.split(':');
-      query = query.where(function () {
-        this.where('created_at', '>', new Date(createdAt))
-          .orWhere(function () {
-            this.where('created_at', '=', new Date(createdAt))
-              .andWhere('event_id', '>', eventId);
-          });
-      });
+    const countRow = await applyFilters(this.db(TABLE)).count('* as total').first();
+    const totalCount = Number.parseInt(countRow?.total ?? 0, 10) || 0;
+
+    let query = applyFilters(this.db(TABLE));
+
+    const cursorField = after ? 'after' : before ? 'before' : null;
+    if (cursorField) {
+      const cursor = await this._resolveCursor(decodeCursor(after || before, cursorField), cursorField);
+      const op = after ? '<' : '>';
+      query = query.whereRaw(
+        `(created_at, id) ${op} (COALESCE((SELECT c.created_at FROM ${TABLE} c WHERE c.id = ?), ?), ?)`,
+        [cursor.id, cursor.t, cursor.id],
+      );
     }
 
     const orderDir = before ? 'asc' : 'desc';
     const events = await query
-      .orderBy('created_at', orderDir)
-      .orderBy('event_id', orderDir)
+      .orderBy([{ column: 'created_at', order: orderDir }, { column: 'id', order: orderDir }])
       .limit(limit + 1);
 
     const hasMore = events.length > limit;
@@ -303,7 +393,7 @@ export class TimeWindowService {
 
     const data = events;
     const hasNext = after ? hasMore : (!before && hasMore);
-    const hasPrev = before ? hasMore : false;
+    const hasPrev = before ? hasMore : Boolean(after);
 
     const pagination = {
       limit,
@@ -312,17 +402,38 @@ export class TimeWindowService {
       hasPrev,
     };
 
-    if (hasNext && data.length > 0) {
-      const last = data[data.length - 1];
-      pagination.nextCursor = Buffer.from(`${last.event_id}:${last.created_at.toISOString()}`).toString('base64url');
+    // A "before" page always has a next page: the rows it was paged back from.
+    if ((hasNext || before) && data.length > 0) {
+      pagination.hasNext = true;
+      pagination.nextCursor = encodeCursor(data[data.length - 1]);
     }
 
-    if (hasPrev && data.length > 0) {
-      const first = data[0];
-      pagination.prevCursor = Buffer.from(`${first.event_id}:${first.created_at.toISOString()}`).toString('base64url');
+    if (pagination.hasPrev && data.length > 0) {
+      pagination.prevCursor = encodeCursor(data[0]);
     }
 
     return { data, pagination };
+  }
+
+  /**
+   * Get events for a time window using cursor-based pagination
+   *
+   * @param {string} contractId
+   * @param {string|number} windowId
+   * @param {Object} [options]
+   * @param {number} [options.limit=50]
+   * @param {string} [options.after] - Cursor for forward pagination
+   * @param {string} [options.before] - Cursor for backward pagination
+   * @returns {Promise<{data: Object[], pagination: Object}>}
+   * @throws {QueryValidationError} on an invalid limit or cursor
+   */
+  async getWindowEventsCursor(contractId, windowId, options = {}) {
+    const limit = validateLimit(options.limit, { defaultValue: 50 });
+    const applyFilters = (q) => q
+      .where('contract_id', contractId)
+      .where('window_id', String(windowId));
+
+    return this._keysetPage(applyFilters, { limit, after: options.after, before: options.before });
   }
 
   /**
@@ -337,89 +448,20 @@ export class TimeWindowService {
    * @param {string} [options.after] - Cursor for forward pagination
    * @param {string} [options.before] - Cursor for backward pagination
    * @returns {Promise<{data: Object[], pagination: Object}>}
+   * @throws {QueryValidationError} on an invalid range, limit or cursor
    */
   async getAssetWindowEventsCursor(contractId, options = {}) {
-    const { eventType, from, to, limit = 100, after, before } = options;
+    const { eventType } = options;
+    const range = validateDateRange({ from: options.from, to: options.to });
+    const limit = validateLimit(options.limit, { defaultValue: 100 });
 
-    let query = this.db('time_window_events')
-      .where('contract_id', contractId);
-
-    let countQuery = this.db('time_window_events')
-      .where('contract_id', contractId);
-
-    if (eventType) {
-      query = query.where('event_type', eventType);
-      countQuery = countQuery.where('event_type', eventType);
-    }
-    if (from) {
-      query = query.where('created_at', '>=', new Date(from));
-      countQuery = countQuery.where('created_at', '>=', new Date(from));
-    }
-    if (to) {
-      query = query.where('created_at', '<=', new Date(to));
-      countQuery = countQuery.where('created_at', '<=', new Date(to));
-    }
-
-    const [{ total }] = await countQuery.count('* as total').first();
-    const totalCount = parseInt(total);
-
-    if (after) {
-      const cursor = Buffer.from(after, 'base64url').toString('utf-8');
-      const [eventId, createdAt] = cursor.split(':');
-      query = query.where(function () {
-        this.where('created_at', '<', new Date(createdAt))
-          .orWhere(function () {
-            this.where('created_at', '=', new Date(createdAt))
-              .andWhere('event_id', '<', eventId);
-          });
-      });
-    }
-
-    if (before) {
-      const cursor = Buffer.from(before, 'base64url').toString('utf-8');
-      const [eventId, createdAt] = cursor.split(':');
-      query = query.where(function () {
-        this.where('created_at', '>', new Date(createdAt))
-          .orWhere(function () {
-            this.where('created_at', '=', new Date(createdAt))
-              .andWhere('event_id', '>', eventId);
-          });
-      });
-    }
-
-    const orderDir = before ? 'asc' : 'desc';
-    const events = await query
-      .orderBy('created_at', orderDir)
-      .orderBy('event_id', orderDir)
-      .limit(limit + 1);
-
-    const hasMore = events.length > limit;
-    if (hasMore) events.pop();
-
-    if (before) events.reverse();
-
-    const data = events;
-    const hasNext = after ? hasMore : (!before && hasMore);
-    const hasPrev = before ? hasMore : false;
-
-    const pagination = {
-      limit,
-      total: totalCount,
-      hasNext,
-      hasPrev,
+    const applyFilters = (q) => {
+      let query = q.where('contract_id', contractId);
+      if (eventType) query = query.where('event_type', eventType);
+      return this._applyRange(query, range);
     };
 
-    if (hasNext && data.length > 0) {
-      const last = data[data.length - 1];
-      pagination.nextCursor = Buffer.from(`${last.event_id}:${last.created_at.toISOString()}`).toString('base64url');
-    }
-
-    if (hasPrev && data.length > 0) {
-      const first = data[0];
-      pagination.prevCursor = Buffer.from(`${first.event_id}:${first.created_at.toISOString()}`).toString('base64url');
-    }
-
-    return { data, pagination };
+    return this._keysetPage(applyFilters, { limit, after: options.after, before: options.before });
   }
 
   /**

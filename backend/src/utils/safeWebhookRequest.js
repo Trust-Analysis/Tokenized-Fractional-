@@ -99,6 +99,19 @@ export async function postWebhook(rawUrl, { headers, body, timeoutMs = REQUEST_T
           },
         },
         (response) => {
+          const status = response.statusCode || 0;
+          if (status >= 300 && status < 400) {
+            response.resume();
+            const redirectError = new Error(
+              `Webhook redirect responses are not allowed (HTTP ${status})`,
+            );
+            redirectError.status = status;
+            redirectError.retryable = false;
+            redirectError.isRedirect = true;
+            reject(redirectError);
+            return;
+          }
+
           const chunks = [];
           let size = 0;
           response.on('data', (chunk) => {
@@ -111,10 +124,10 @@ export async function postWebhook(rawUrl, { headers, body, timeoutMs = REQUEST_T
           });
           response.on('error', reject);
           response.on('end', () => {
-            const status = response.statusCode || 0;
             resolve({
               status,
               ok: status >= 200 && status < 300,
+              headers: response.headers,
               text: async () => Buffer.concat(chunks).toString('utf8'),
             });
           });

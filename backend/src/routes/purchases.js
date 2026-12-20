@@ -15,7 +15,7 @@
 
 import { Router } from 'express';
 import { invalidatePriceHistoryCache } from '../../services/priceHistoryCache.js';
-import { formatDecimalString, normalizeDecimalString } from '../utils/decimal.js';
+import { onBackgroundError } from '../utils/backgroundTask.js';
 
 /**
  * Factory function to create purchase routes
@@ -201,7 +201,12 @@ export function createPurchaseRoutes(transactionService, logger, adminAuth = nul
       }, 'Purchase recorded');
 
       // Invalidate cached price history so the next query reflects the new trade
-      invalidatePriceHistoryCache(contractId).catch(() => {});
+      // A stale price-history cache self-heals on TTL expiry, so this must not
+      // fail the purchase, but a failure is logged and counted.
+      invalidatePriceHistoryCache(contractId).catch(onBackgroundError('priceHistory.invalidate', {
+        log: req.log ?? logger,
+        context: { contractId, requestId: req.requestId },
+      }));
 
       res.status(201).json({
         data: {

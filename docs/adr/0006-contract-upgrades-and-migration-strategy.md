@@ -12,7 +12,7 @@ versioned, multi-step storage migration system and extensive unit tests. Keeping
 it beside the production contract could imply that this migration framework
 exists and is safe to deploy.
 
-The actual upgrade APIs are in `contracts/src/lib.rs`. They are not equivalent
+The actual upgrade APIs are in `contracts/src/upgrade.rs` (indexed from `contracts/src/lib.rs`). They are not equivalent
 to the prototype and do not implement its migration state machine.
 
 ## Decision
@@ -78,7 +78,7 @@ implementation nor a reliable design record.
 
 ## References
 
-- `contracts/src/lib.rs`: `schedule_upgrade`, `execute_upgrade`,
+- `contracts/src/upgrade.rs`: `schedule_upgrade`, `execute_upgrade`,
   `cancel_upgrade`, `set_upgrade_timelock`, `get_implementation_version`, and
   `upgrade`.
 - Issue #1077: clarify and remove the uncompiled migration prototype.

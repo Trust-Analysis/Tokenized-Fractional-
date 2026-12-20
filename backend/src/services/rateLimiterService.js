@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto';
+import { onBackgroundError } from '../utils/backgroundTask.js';
 
 const TIERS = {
   free: {
@@ -434,7 +435,10 @@ export class RateLimiterService {
         : 0;
 
       if (usageRatio > 0.1 && this.billingService) {
-        this.billingService.suggestUpgrade(apiKey, record.tier, usage).catch(() => {});
+        this.billingService.suggestUpgrade(apiKey, record.tier, usage).catch(onBackgroundError('billing.suggestUpgrade', {
+          log: this.logger,
+          context: { tier: record.tier },
+        }));
       }
 
       return {

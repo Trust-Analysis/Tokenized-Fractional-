@@ -102,6 +102,48 @@ You'll receive a pong response:
 }
 ```
 
+### Server Heartbeat (issue #1249)
+
+Separately from the application-level `ping` action, the server sends a WebSocket protocol `ping` control frame to every client every `WS_HEARTBEAT_INTERVAL_MS` (default 30000 ms). Browsers and the `ws` library answer with `pong` automatically, so clients don't need to do anything. Any inbound frame also counts as proof of life.
+
+A socket that hasn't answered by the next sweep is terminated. It is removed from the client registry and from every topic it subscribed to. Half-open connections (a dead NAT entry or a sleeping laptop) therefore stop counting toward `websocket_active_connections` within two intervals at most.
+
+### Rate Limits (issue #1250)
+
+Every inbound frame costs one token from a per-connection token bucket. This covers `subscribe`, `unsubscribe`, `ping`, `request_missing_messages`, unknown actions, and frames that don't parse.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `WS_RATE_LIMIT_CAPACITY` | `20` | Burst size (frames) |
+| `WS_RATE_LIMIT_REFILL_PER_SEC` | `5` | Sustained frames per second |
+| `WS_RATE_LIMIT_MAX_VIOLATIONS` | `10` | Throttled frames tolerated per window |
+| `WS_RATE_LIMIT_VIOLATION_WINDOW_MS` | `60000` | Sliding window for counting violations |
+| `WS_RATE_LIMIT_ENABLED` | `true` | Set to `false` to disable |
+
+A frame that arrives with an empty bucket is dropped. The client gets at most one warning per second:
+
+```json
+{
+  "type": "rate_limited",
+  "code": "RATE_LIMITED",
+  "message": "Too many messages; frame dropped",
+  "violations": 3,
+  "maxViolations": 10,
+  "timestamp": "2026-12-18T08:24:32.774Z"
+}
+```
+
+After more than `WS_RATE_LIMIT_MAX_VIOLATIONS` dropped frames inside the window, the server sends an `error` with code `RATE_LIMIT_DISCONNECT`. It then closes the socket with code **1008** (Policy Violation) and reason `rate_limit_exceeded`, and removes the client from every topic. Clients should back off before reconnecting after a 1008 close.
+
+### Metrics
+
+| Metric | Type | Meaning |
+| --- | --- | --- |
+| `websocket_active_connections` | gauge | Live connected clients |
+| `websocket_heartbeat_terminations_total` | counter | Sockets terminated for missing a heartbeat |
+| `websocket_rate_limited_frames_total` | counter | Frames dropped by the token bucket |
+| `websocket_rate_limit_disconnects_total` | counter | Sockets closed with 1008 for repeated violations |
+
 ## Topics
 
 ### `share-purchases`

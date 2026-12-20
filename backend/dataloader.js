@@ -79,8 +79,13 @@ export class DataLoader {
     const cacheKey = this._cacheKeyFn(key);
     if (!this._cacheMap.has(cacheKey)) {
       const promise = value instanceof Error ? Promise.reject(value) : Promise.resolve(value);
-      // Suppress unhandled rejections if primed with an Error
-      promise.catch(() => {});
+      // Intentionally silent: this only marks the rejection as handled so a
+      // primed Error does not trigger an unhandledRejection. The same promise
+      // is stored below and rejects again for every load(key), where the
+      // caller handles (and logs) it. Logging here would double-report.
+      promise.catch(() => {
+        // handled by load() callers
+      });
       this._cacheMap.set(cacheKey, promise);
     }
     return this;
