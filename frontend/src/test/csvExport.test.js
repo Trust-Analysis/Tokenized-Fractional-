@@ -144,3 +144,37 @@ describe('CSV export download wiring', () => {
     expect(blobConstructed).toBe(false);
   });
 });
+
+describe('CSV export range cap and 100k performance (#1271)', () => {
+  it('throws a clear RangeError when export exceeds MAX_CSV_EXPORT_ROWS', () => {
+    expect(() => assertCSVExportRange(MAX_CSV_EXPORT_ROWS + 1)).toThrow(/exceeds maximum limit/i);
+  });
+
+  it('streams 100k rows across paginated chunks within budget', async () => {
+    const start = performance.now();
+    const totalRows = 100_000;
+    const pageSize = 5_000;
+
+    const blob = await exportTransactionsToCSVChunked(
+      async (offset, limit) => {
+        if (offset >= totalRows) return { rows: [], hasMore: false };
+        const count = Math.min(limit, totalRows - offset);
+        const rows = Array.from({ length: count }, (_, i) => ({
+          date: '2026-12-01T00:00:00.000Z',
+          assetName: `Asset-${(offset + i) % 50}`,
+          action: 'buy',
+          shares: 1,
+          pricePerShare: 10,
+          total: 10,
+          hash: `0x${offset + i}`,
+        }));
+        return { rows, hasMore: offset + count < totalRows };
+      },
+      { chunkSize: pageSize, maxRows: totalRows },
+    );
+
+    const elapsedMs = performance.now() - start;
+    expect(blob.size).toBeGreaterThan(0);
+    expect(elapsedMs).toBeLessThan(10_000);
+  });
+});
