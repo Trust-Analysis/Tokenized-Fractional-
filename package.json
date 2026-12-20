@@ -22,6 +22,8 @@
     "loadtest:websocket": "npm --prefix load-test run test:websocket",
     "loadtest:websocket:cross": "npm --prefix load-test run test:websocket:cross-instance",
     "gateway:check-parity": "node gateway/scripts/check-parity.js",
+    "gateway:render-kong": "node gateway/kong/render-config.mjs",
+    "test:kong-integration": "node gateway/kong/integration.test.mjs",
     "loadtest:full": "npm --prefix load-test run test:full",
     "loadtest:baseline": "node load-test/helpers/run-baseline.js"
   },

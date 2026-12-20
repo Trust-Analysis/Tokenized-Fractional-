@@ -17,6 +17,18 @@ services:
     networks:
       - kong-network
 
+  redis:
+    image: redis:7-alpine
+    container_name: kong-redis
+    command: redis-server --save "" --appendonly no
+    networks:
+      - kong-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   kong-migration:
     image: kong:3.4-alpine
     container_name: kong-migration
@@ -86,14 +98,21 @@ services:
     environment:
       PORT: 3001
       NODE_ENV: production
-      ADMIN_API_KEY: ${ADMIN_API_KEY}
-      CORS_ORIGINS: http://localhost:8000
+      ADMIN_API_KEY: ${ADMIN_API_KEY:?ADMIN_API_KEY must be set}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set to a 32+ byte random value}
+      JWT_SECRET_PREVIOUS: ${JWT_SECRET_PREVIOUS:-}
+      JWT_ISSUER: ${JWT_ISSUER:-rwa-marketplace}
+      JWT_ISSUER_PREVIOUS: ${JWT_ISSUER_PREVIOUS:-}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-rwa-users}
+      CORS_ORIGINS: ${CORS_ORIGINS:?CORS_ORIGINS must be an explicit comma-separated allowlist}
+      REDIS_URL: redis://redis:6379
     ports:
       - "3001:3001"
     networks:
       - kong-network
     depends_on:
       - kong
+      - redis
 
 volumes:
   kong-db-data:

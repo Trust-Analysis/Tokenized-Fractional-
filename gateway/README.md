@@ -75,3 +75,24 @@ auth mismatches, rate-limit drift, WAF limit drift).
 
 See [`GATEWAY_GUIDE.md`](./GATEWAY_GUIDE.md) for the full architecture and
 per-platform configuration guide.
+
+## Kong runtime setup
+
+`kong/kong.yml` is a template; render it before starting or reloading Kong:
+
+```bash
+export JWT_SECRET="$(openssl rand -hex 32)"
+export CORS_ORIGINS="https://app.example.com"
+node gateway/kong/render-config.mjs
+```
+
+The renderer writes the secret-bearing `kong.rendered.yml` (gitignored, mode
+0600) and refuses to start with an unset/short `JWT_SECRET` or a wildcard CORS
+origin. It emits the JWT credential key from `JWT_ISSUER` (default
+`rwa-marketplace`, matching the backend), a second credential for a rotation
+grace window when `JWT_SECRET_PREVIOUS`/`JWT_ISSUER_PREVIOUS` are set, the
+explicit `CORS_ORIGINS` allowlist shared with the backend, and `policy: redis`
+for all four rate limits so counters are shared by every Kong node.
+
+Run the HTTP integration checks against a rendered Kong deployment with
+`KONG_INTEGRATION=1 npm run test:kong-integration`.

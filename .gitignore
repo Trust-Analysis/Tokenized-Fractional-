@@ -47,6 +47,9 @@ storybook-static/
 PR_DESCRIPTION_ISSUE_*.md
 *PROMPT*.md
 
+# Rendered Kong declarative config contains the JWT signing secret
+gateway/kong/kong.rendered.yml
+
 # Contract-manifest signing key (Issue #792) — release secret, never commit
 .contract-manifest-signing-key.json
 

@@ -8,7 +8,14 @@
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
-import { getJwtSecret, getJwtVerificationSecrets, verifyJwt } from './src/config/jwtSecret.js';
+import {
+  JWT_ALGORITHM,
+  getJwtAudience,
+  getJwtIssuer,
+  getJwtSecret,
+  getJwtVerificationKeys,
+  verifyJwtWithKeys,
+} from './src/config/jwtSecret.js';
 
 /**
  * User Roles Definition
@@ -95,9 +102,11 @@ export class AuthService {
     // Issue #1144: no hardcoded fallback. `getJwtSecret()` throws outside
     // NODE_ENV=test when JWT_SECRET is missing or shorter than 32 bytes.
     this.jwtSecret = config.jwtSecret || getJwtSecret();
-    this.jwtVerificationSecrets = config.jwtSecret
-      ? [config.jwtSecret]
-      : getJwtVerificationSecrets();
+    this.jwtIssuer = config.jwtIssuer || getJwtIssuer();
+    this.jwtAudience = config.jwtAudience || getJwtAudience();
+    this.jwtVerificationKeys = config.jwtSecret
+      ? [{ issuer: this.jwtIssuer, secret: config.jwtSecret }]
+      : getJwtVerificationKeys();
     this.jwtExpiry = config.jwtExpiry || process.env.JWT_EXPIRY || '24h';
     this.refreshTokenExpiry = config.refreshTokenExpiry || '7d';
     this.logger = config.logger || console;
@@ -132,8 +141,9 @@ export class AuthService {
 
     return jwt.sign(payload, this.jwtSecret, {
       expiresIn: this.jwtExpiry,
-      issuer: 'rwa-marketplace',
-      audience: 'rwa-users',
+      issuer: this.jwtIssuer,
+      audience: this.jwtAudience,
+      algorithm: JWT_ALGORITHM,
     });
   }
 
@@ -148,7 +158,8 @@ export class AuthService {
 
     return jwt.sign(payload, this.jwtSecret, {
       expiresIn: this.refreshTokenExpiry,
-      issuer: 'rwa-marketplace',
+      issuer: this.jwtIssuer,
+      algorithm: JWT_ALGORITHM,
     });
   }
 
@@ -157,9 +168,7 @@ export class AuthService {
    */
   verifyToken(token) {
     try {
-      return verifyJwt(token, this.jwtVerificationSecrets, {
-        issuer: 'rwa-marketplace',
-      });
+      return verifyJwtWithKeys(token, this.jwtVerificationKeys);
     } catch (error) {
       this.logger.error({ error: error.message }, 'Token verification failed');
       throw new Error('Invalid or expired token');
@@ -240,9 +249,7 @@ export class AuthService {
    */
   refreshAccessToken(refreshToken) {
     try {
-      const payload = verifyJwt(refreshToken, this.jwtVerificationSecrets, {
-        issuer: 'rwa-marketplace',
-      });
+      const payload = verifyJwtWithKeys(refreshToken, this.jwtVerificationKeys);
 
       if (payload.type !== 'refresh') {
         throw new Error('Invalid token type');

@@ -327,6 +327,9 @@ production environment. Secret values are redacted from the error output.
 | `ADMIN_API_KEY` | ✅ | non-empty, **≥ 16 characters** | Secret. Guards all write endpoints. |
 | `JWT_SECRET` | ✅ | **≥ 32 bytes** | Secret. Signs access/refresh/session tokens. No fallback — boot fails without it. |
 | `JWT_SECRET_PREVIOUS` | | **≥ 32 bytes** when set | Secret. Old key accepted only during a [rotation grace window](docs/AUTHENTICATION.md#jwt-secret-requirements-and-rotation). |
+| `JWT_ISSUER` | | claim-safe string | Default `rwa-marketplace`. Shared with Kong as the JWT credential key. |
+| `JWT_AUDIENCE` | | claim-safe string | Default `rwa-users`. Access-token audience. |
+| `JWT_ISSUER_PREVIOUS` | | claim-safe string when set | Required with `JWT_SECRET_PREVIOUS` so Kong can keep a distinct credential during rotation. |
 | `CORS_ORIGINS` | ✅ | comma-separated; each entry a valid `http(s)` origin or `*` | No default fallback. |
 | `DATA_FILE` | ✅ | relative path ending in `.json`, no `..` | Asset store. `data.json` in production. |
 | `PORT` | | integer `1–65535` | Default `3001`. |
