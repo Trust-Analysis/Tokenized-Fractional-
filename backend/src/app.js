@@ -73,7 +73,7 @@ import { createRateLimitingRoutes } from './routes/rateLimiting.js';
 import { createFederatedGraphQLServer } from './federation/gateway.js';
 import * as dataService from './services/dataService.js';
 import { partialResponseMiddleware } from './middleware/partialResponse.js';
-import { createWebhookService } from './services/webhookService.js';
+import { configureWebhookService, createWebhookService } from './services/webhookService.js';
 import { createWebhookRoutes } from './routes/webhooks.js';
 import { createFlashLoanProtectionService } from './services/flashLoanProtectionService.js';
 import { createFlashLoanProtectionRoutes } from './routes/flashLoanProtection.js';
@@ -129,8 +129,8 @@ let analyticsRoutes = null;
 let purchasesRoutes = null;
 let priceHistoryHandler = null;
 let rateLimitingRoutes = null;
-const webhookService = null;
-const webhookRoutes = null;
+let webhookService = null;
+let webhookRoutes = null;
 const flashLoanProtectionService = null;
 const flashLoanProtectionRoutes = null;
 let ipAccessRoutes = null;
@@ -141,6 +141,10 @@ let rateLimitAdminRoutes = null;
 let timeWindowRoutes = null;
 let sqlGuardMiddleware = null;
 let federatedGraphQL = null;
+
+webhookService = createWebhookService(logger);
+configureWebhookService(webhookService);
+webhookRoutes = createWebhookRoutes(webhookService, logger, adminAuth);
 
 /**
  * Initialize the app with database services.
@@ -194,6 +198,10 @@ export async function initializeApp() {
     adminAuth = createAdminAuth(apiKeyService);
     configureAdminAuth(adminAuth);
     logger.info('API key service initialized');
+
+    webhookService = createWebhookService(logger, undefined, { db, persistWebhooks: true });
+    configureWebhookService(webhookService);
+    webhookRoutes = createWebhookRoutes(webhookService, logger, adminAuth);
 
     // Setup API keys router
     apiKeysRouter = createApiKeysRouter(apiKeyService, logger);
@@ -468,6 +476,18 @@ app.get('/ready', async (_req, res) => {
 // Mount versioned router and backward-compatible alias
 app.use('/api/v1', v1);
 app.use('/api', v1);
+
+const dispatchWebhookRoute = (req, res, next) => {
+  if (!webhookRoutes) {
+    return res.status(503).json({
+      error: 'Webhook service not initialized',
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  }
+  return webhookRoutes(req, res, next);
+};
+app.use('/api/v1/webhooks', dispatchWebhookRoute);
+app.use('/api/webhooks', dispatchWebhookRoute);
 
 const dispatchPriceHistoryRoute = (req, res, next) => {
   if (!priceHistoryHandler) {

@@ -41,6 +41,19 @@ export const webhookService = {
     return res.json();
   },
 
+  async enableWebhook(id, apiKey = '') {
+    const res = await fetch(`${API_BASE}/${id}/enable`, {
+      method: 'POST',
+      headers: { 'x-api-key': apiKey },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to re-enable webhook');
+    }
+    apiCacheService.invalidate('/api/v1/webhooks');
+    return res.json();
+  },
+
   async deleteWebhook(id, apiKey = '') {
     const res = await fetch(`${API_BASE}/${id}`, {
       method: 'DELETE',

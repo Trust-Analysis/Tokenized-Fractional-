@@ -68,12 +68,21 @@ export default function WebhookManager({ apiKey = '' }) {
   const handleTest = async (id) => {
     try {
       await webhookService.testWebhook(id, apiKey);
-      alert('Test webhook payload dispatched successfully!');
+      alert('Test webhook payload queued for delivery.');
       if (selectedWebhook?.id === id) {
         loadDeliveries(id);
       }
     } catch (err) {
       alert(`Test failed: ${err.message}`);
+    }
+  };
+
+  const handleEnable = async (id) => {
+    try {
+      await webhookService.enableWebhook(id, apiKey);
+      await loadData();
+    } catch (err) {
+      setError(err.message);
     }
   };
 
@@ -146,6 +155,12 @@ export default function WebhookManager({ apiKey = '' }) {
                 <div>
                   <div style={{ fontWeight: 600 }}>{wh.url}</div>
                   <div style={{ fontSize: '0.8rem', color: '#9ca3af' }}>{wh.description || 'No description'}</div>
+                  {!wh.active && (
+                    <div className={styles.webhookFailure}>
+                      Disabled: {wh.disabledReason || 'manually disabled'}
+                      {wh.lastError && <span> — Last error: {wh.lastError}</span>}
+                    </div>
+                  )}
                   <div style={{ marginTop: '0.4rem' }}>
                     {wh.eventTypes.map(ev => (
                       <span key={ev} className={styles.badge}>{ev}</span>
@@ -155,6 +170,7 @@ export default function WebhookManager({ apiKey = '' }) {
                 <div className={styles.actions}>
                   <button onClick={() => handleSelect(wh)} className={styles.btnSecondary}>Logs</button>
                   <button onClick={() => handleTest(wh.id)} className={styles.btnSecondary}>Test</button>
+                  {!wh.active && <button onClick={() => handleEnable(wh.id)} className={styles.btnPrimary}>Re-enable</button>}
                   <button onClick={() => handleDelete(wh.id)} style={{ background: '#991b1b', color: '#fff', border: 'none', padding: '0.5rem', borderRadius: 4, cursor: 'pointer' }}>Delete</button>
                 </div>
               </div>

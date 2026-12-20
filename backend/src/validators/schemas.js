@@ -259,14 +259,14 @@ export const webhookBodySchema = s.object({
   url: urlSchema,
   events: s.array(s.string().min(1)).min(1, 'events must be a non-empty array'),
   secret: s.string().optional(), active: s.boolean().optional(),
-  eventTypes: s.array(s.string()).optional(), ipWhitelist: s.array(s.string()).optional(),
+  eventTypes: s.array(s.string()).optional(),
   description: s.string().optional(), encrypted: s.boolean().optional(),
 });
 
 export const webhookUpdateBodySchema = s.object({
   active: s.boolean().optional(), events: s.array(s.string().min(1)).optional(),
   eventTypes: s.array(s.string()).optional(), url: urlSchema.optional(),
-  secret: s.string().optional(), ipWhitelist: s.array(s.string()).optional(),
+  secret: s.string().optional(),
   description: s.string().optional(),
 });
 
