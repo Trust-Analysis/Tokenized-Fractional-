@@ -43,16 +43,61 @@ export function useStellarContract() {
   };
 }
 
+export const serializeSorobanArg = (arg, seen = new WeakSet()) => {
+  if (arg === undefined) return "undef:";
+  if (arg === null) return "null:";
+  const t = typeof arg;
+  if (t === "boolean") return `bool:${arg}`;
+  if (t === "bigint") return `bigint:${arg.toString(10)}`;
+  if (t === "string") return `str:${JSON.stringify(arg)}`;
+  if (t === "number") {
+    if (!Number.isFinite(arg)) {
+      throw new TypeError(`Unsupported Soroban argument number: ${String(arg)}`);
+    }
+    return `num:${Object.is(arg, -0) ? "-0" : String(arg)}`;
+  }
+  if (t !== "object") {
+    throw new TypeError(`Unsupported Soroban argument type: ${t}`);
+  }
+  if (typeof arg.toXDR === "function") {
+    const xdr = arg.toXDR("base64");
+    if (typeof xdr !== "string" || xdr.length === 0) {
+      throw new TypeError("ScVal toXDR(\"base64\") returned a non-string or empty value");
+    }
+    return `xdr:${xdr}`;
+  }
+  if (seen.has(arg)) {
+    throw new TypeError("Circular reference in Soroban call argument");
+  }
+  seen.add(arg);
+  try {
+    if (Array.isArray(arg)) {
+      return `arr:[${arg.map((item) => serializeSorobanArg(item, seen)).join(",")}]`;
+    }
+    if (arg instanceof Uint8Array || ArrayBuffer.isView(arg)) {
+      const view = new Uint8Array(arg.buffer, arg.byteOffset, arg.byteLength);
+      let bin = "";
+      for (let i = 0; i < view.length; i += 1) bin += String.fromCharCode(view[i]);
+      return `bytes:${btoa(bin)}`;
+    }
+    const proto = Object.getPrototypeOf(arg);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new TypeError(`Unsupported Soroban object instance: ${proto.constructor?.name || "unknown"}`);
+    }
+    const keys = Object.keys(arg).sort();
+    const entries = keys.map((k) => `${JSON.stringify(k)}:${serializeSorobanArg(arg[k], seen)}`);
+    return `obj:{${entries.join(",")}}`;
+  } finally {
+    seen.delete(arg);
+  }
+};
+
 const serializeArgs = (args) => {
   if (!args) return "";
-  return args
-    .map((arg) => {
-      if (arg && typeof arg === "object" && typeof arg.toXDR === "function") {
-        try { return arg.toXDR("base64"); } catch { return String(arg); }
-      }
-      try { return JSON.stringify(arg); } catch { return String(arg); }
-    })
-    .join(",");
+  if (!Array.isArray(args)) {
+    throw new TypeError("Soroban call arguments must be an array");
+  }
+  return args.map((arg) => serializeSorobanArg(arg)).join("|");
 };
 
 const withRetry = async (operationFn, operationName) => {
