@@ -38,8 +38,25 @@ const PortfolioPage = lazy(() => import('./components/PortfolioPage/PortfolioPag
 const TransactionHistory = lazy(() => import('./components/TransactionHistory/TransactionHistory'));
 const WalletManager = lazy(() => import('./components/WalletManager/WalletManager'));
 
+function ConfigErrorScreen({ contractId }) {
+  return (
+    <main role="alert" style={{ padding: "2rem", maxWidth: "42rem", margin: "4rem auto", fontFamily: "system-ui, sans-serif" }}>
+      <h1>Configuration Error</h1>
+      <p>Missing or malformed <code>VITE_CONTRACT_ID</code> (received: <code>{contractId || "empty"}</code>).</p>
+      <p>Set a valid Stellar contract ID (<code>C...</code>) in your environment and reload the app.</p>
+      <button type="button" onClick={() => window.location.reload()}>Reload</button>
+    </main>
+  );
+}
+
 function App() {
   const { t } = useTranslation();
+  const normalizedContractId = typeof CONTRACT_ID === "string" ? CONTRACT_ID.trim() : "";
+  if (!/^C[A-Z2-7]{55}$/.test(normalizedContractId)) {
+    return <ConfigErrorScreen contractId={normalizedContractId} />;
+  }
+
+
   const { theme, toggleTheme } = useTheme();
 
   const [view, setView] = useState('marketplace');

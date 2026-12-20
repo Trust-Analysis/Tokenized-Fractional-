@@ -1,3 +1,12 @@
+export class ConfigError extends Error {
+  constructor(message, field = "VITE_CONTRACT_ID") {
+    super(message);
+    this.name = "ConfigError";
+    this.code = "INVALID_CONTRACT_ID";
+    this.field = field;
+  }
+}
+
 import { useState, useEffect, useCallback, useRef } from "react";
 import { signTransaction } from "@stellar/freighter-api";
 import { rpc, TransactionBuilder, Networks, Contract } from "@stellar/stellar-sdk";
@@ -30,8 +39,15 @@ function resolveCanonicalFn(fnName) {
 }
 
 function getContract() {
-  if (CONTRACT_ID.length < 50) return null;
-  try { return new Contract(CONTRACT_ID); } catch { return null; }
+  const normalized = typeof CONTRACT_ID === "string" ? CONTRACT_ID.trim() : "";
+  if (!/^C[A-Z2-7]{55}$/.test(normalized)) {
+    throw new ConfigError(`Invalid or missing VITE_CONTRACT_ID: "${normalized}"`);
+  }
+  try {
+    return new Contract(normalized);
+  } catch (err) {
+    throw new ConfigError(`Failed to initialize contract for VITE_CONTRACT_ID: ${err?.message || err}`);
+  }
 }
 
 export function useStellarContract() {
