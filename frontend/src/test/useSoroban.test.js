@@ -145,3 +145,26 @@ describe('useSorobanWrite — Soroban RPC / Freighter boundary (#718)', () => {
     expect(hoisted.signTransaction).not.toHaveBeenCalled();
   });
 });
+
+describe('serializeSorobanArg determinism and collision resistance (#1268)', () => {
+  it('separates BigInt values and canonicalizes object key order', async () => {
+    const { serializeSorobanArg } = await import('../hooks/useSoroban.js');
+    expect(serializeSorobanArg(1n)).not.toBe(serializeSorobanArg(2n));
+    expect(serializeSorobanArg({ b: 2n, a: 1 })).toBe(serializeSorobanArg({ a: 1, b: 2n }));
+    expect(serializeSorobanArg({ a: 1 })).not.toBe(serializeSorobanArg({ b: 1 }));
+  });
+
+  it('uses base64 XDR for ScVal-like objects and throws on unsupported or cyclic values', async () => {
+    const { serializeSorobanArg } = await import('../hooks/useSoroban.js');
+    expect(serializeSorobanArg({ toXDR: () => 'AAA=' })).not.toBe(
+      serializeSorobanArg({ toXDR: () => 'BBB=' }),
+    );
+    expect(() => serializeSorobanArg(() => {})).toThrow(TypeError);
+    expect(() => serializeSorobanArg(Symbol('s'))).toThrow(TypeError);
+    expect(() => serializeSorobanArg(Number.NaN)).toThrow(TypeError);
+
+    const cycle = {};
+    cycle.self = cycle;
+    expect(() => serializeSorobanArg(cycle)).toThrow(TypeError);
+  });
+});
