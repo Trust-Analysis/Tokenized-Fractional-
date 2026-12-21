@@ -1,12 +1,10 @@
 // Set env vars before importing the app (module-level constants are read at load time)
 process.env.NODE_ENV = 'test';
 process.env.ADMIN_API_KEY = 'test-key-for-jest';
-process.env.DATA_FILE = 'test-data.json';
-
 import request from 'supertest';
-import { unlinkSync, existsSync } from 'fs';
 import { app, rateLimiterService } from '../index.js';
 import { setClient } from '../cache.js';
+import { getAsset, saveAsset } from '../src/repositories/assetRepository.js';
 
 // Ensure Redis is disabled (null = graceful fallback) for these tests
 beforeAll(() => {
@@ -24,10 +22,6 @@ const VALID_BODY = {
   description: 'A test property',
   assetType: 'Real Estate',
 };
-
-afterAll(() => {
-  if (existsSync('test-data.json')) unlinkSync('test-data.json');
-});
 
 // Helper: create an asset and approve it for use in public GET tests
 async function createAndApproveAsset(body) {
@@ -330,6 +324,42 @@ describe('PATCH /api/rwa/:contractId', () => {
     expect(res.body.title).toBe('Updated Title'); // from previous patch
   });
 
+  test('preserves concurrent PATCHes while POST creates distinct assets', async () => {
+    const newIds = ['C' + 'R'.repeat(55), 'C' + 'S'.repeat(55)];
+    const responses = await Promise.all([
+      request(app)
+        .patch(`/api/rwa/${ID}`)
+        .set('x-api-key', API_KEY)
+        .send({ title: 'Concurrent title' }),
+      request(app)
+        .patch(`/api/rwa/${ID}`)
+        .set('x-api-key', API_KEY)
+        .send({ location: 'Concurrent location' }),
+      ...newIds.map((contractId) => request(app)
+        .post('/api/rwa')
+        .set('x-api-key', API_KEY)
+        .send({
+          contractId,
+          title: 'Concurrent create',
+          location: 'Test',
+          description: 'Created concurrently',
+          assetType: 'Real Estate',
+        })),
+    ]);
+
+    expect(responses.map(response => response.status)).toEqual([200, 200, 201, 201]);
+    await expect(getAsset(ID)).resolves.toMatchObject({
+      title: 'Concurrent title',
+      location: 'Concurrent location',
+    });
+    await expect(Promise.all(newIds.map(getAsset))).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ title: 'Concurrent create' }),
+        expect.objectContaining({ title: 'Concurrent create' }),
+      ]),
+    );
+  });
+
   test('rejects empty request body', async () => {
     const res = await request(app)
       .patch(`/api/rwa/${ID}`)
@@ -588,13 +618,8 @@ describe('GET /api/rwa/export', () => {
   });
 
   test('CSV escapes double-quotes in values', async () => {
-    // Write test data directly to the data file to avoid rate limiter
-    const { readFileSync, writeFileSync } = await import('fs');
-    const dataPath = 'test-data.json';
-    const existing = JSON.parse(existsSync(dataPath) ? readFileSync(dataPath, 'utf-8') : '{}');
     const ID_QUOTES = 'C' + 'Q'.repeat(55);
-    existing[ID_QUOTES] = { id: ID_QUOTES, title: 'Say "hello"', location: 'L', description: 'D', assetType: 'T', imageUrl: '', totalValuation: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-    writeFileSync(dataPath, JSON.stringify(existing), 'utf-8');
+    await saveAsset(ID_QUOTES, { id: ID_QUOTES, title: 'Say "hello"', location: 'L', description: 'D', assetType: 'T', imageUrl: '', totalValuation: '', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
 
     const res = await request(app).get('/api/rwa/export?format=csv').set('x-api-key', API_KEY);
     expect(res.status).toBe(200);

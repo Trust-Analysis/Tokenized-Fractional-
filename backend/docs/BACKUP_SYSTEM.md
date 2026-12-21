@@ -19,8 +19,8 @@ The backup system provides:
 ### Data Sources
 
 Backups include:
-- **JSON Data Files** - `data.json`, `webhooks.json`
-- **Database** - SQLite (online backup) or PostgreSQL (via pg_dump)
+- **Database** - SQLite (online backup) or PostgreSQL (via pg_dump), including authoritative asset metadata
+- **Webhook JSON File** - `webhooks.json` (or `WEBHOOK_DATA_FILE`); writes use atomic replacement and keep the previous valid version in `.bak`
 - **Manifest** - `manifest.json` with checksums and metadata
 
 ### Storage Destinations
@@ -59,8 +59,8 @@ BACKUP_INTERVAL_HOURS=24
 # Local backup directory
 BACKUP_DIR=./backups
 
-# Files to backup
-BACKUP_DATA_FILES=data.json,webhooks.json
+# Optional JSON files to back up in addition to the database
+BACKUP_DATA_FILES=webhooks.json
 
 # Retention policy
 BACKUP_RETENTION_DAYS=7      # Delete after 7 days
@@ -199,7 +199,7 @@ x-api-key: rwa_...
   "ok": true,
   "members": [
     {
-      "name": "data.json.gz",
+      "name": "webhooks.json.gz",
       "ok": true,
       "error": null
     },
@@ -238,7 +238,6 @@ Content-Type: application/json
   "success": true,
   "name": "backup-2026-06-30T09-30-00-000Z",
   "files": [
-    "/backend/data.json",
     "/backend/webhooks.json",
     "/backend/database.sqlite"
   ],

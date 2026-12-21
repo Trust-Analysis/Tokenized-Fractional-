@@ -21,7 +21,7 @@
 
 import { Router } from 'express';
 import { validateContractId } from '../validators/rwaValidator.js';
-import { loadData, saveData } from '../services/dataService.js';
+import { getAsset, saveAsset } from '../repositories/assetRepository.js';
 import { cacheDel } from '../../cache.js';
 import { QueryValidationError } from '../validators/dateRangeValidator.js';
 import { onBackgroundError } from '../utils/backgroundTask.js';
@@ -76,15 +76,14 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       500:
    *         description: Internal server error
    */
-  router.get('/:contractId', (req, res) => {
+  router.get('/:contractId', async (req, res) => {
     try {
       const { contractId } = req.params;
       if (!validateContractId(contractId)) {
         return res.status(400).json({ error: 'Invalid contract ID' });
       }
 
-      const data = loadData();
-      const asset = data[contractId];
+      const asset = await getAsset(contractId);
       if (!asset) return res.status(404).json({ error: 'Asset not found' });
 
       const windows = asset.timeWindows || {};
@@ -136,7 +135,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       500:
    *         description: Internal server error
    */
-  router.get('/:contractId/:windowId', (req, res, next) => {
+  router.get('/:contractId/:windowId', async (req, res, next) => {
     // "events" is the asset-wide events endpoint declared further down; without
     // this it was shadowed by this route and unreachable.
     if (req.params.windowId === 'events') return next();
@@ -146,8 +145,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
         return res.status(400).json({ error: 'Invalid contract ID' });
       }
 
-      const data = loadData();
-      const asset = data[contractId];
+      const asset = await getAsset(contractId);
       if (!asset) return res.status(404).json({ error: 'Asset not found' });
 
       const windowMeta = asset.timeWindows?.[windowId];
@@ -465,7 +463,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       500:
    *         description: Internal server error
    */
-  router.post('/:contractId', adminAuth, (req, res) => {
+  router.post('/:contractId', adminAuth, async (req, res) => {
     try {
       const { contractId } = req.params;
       const { windowId, title, description, imageUrl, termsUrl } = req.body;
@@ -480,26 +478,26 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
         });
       }
 
-      const data = loadData();
-      if (!data[contractId]) {
+      const asset = await getAsset(contractId);
+      if (!asset) {
         return res.status(404).json({ error: 'Asset not found' });
       }
 
-      if (!data[contractId].timeWindows) {
-        data[contractId].timeWindows = {};
+      if (!asset.timeWindows) {
+        asset.timeWindows = {};
       }
 
       const now = new Date().toISOString();
-      data[contractId].timeWindows[windowId] = {
+      asset.timeWindows[windowId] = {
         title,
         description,
         imageUrl: imageUrl || '',
         termsUrl: termsUrl || '',
-        createdAt: data[contractId].timeWindows[windowId]?.createdAt || now,
+        createdAt: asset.timeWindows[windowId]?.createdAt || now,
         updatedAt: now,
       };
 
-      saveData(data);
+      await saveAsset(contractId, asset);
       cacheDel(`rwa:${contractId}`).catch(onBackgroundError('cache.invalidate', { log: logger, context: { contractId } }));
 
       timeWindowService.logEvent({
@@ -510,7 +508,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
       }).catch(onBackgroundError('timeWindow.logEvent', { log: logger, context: { contractId, windowId } }));
 
       logger?.info({ contractId, windowId }, 'Time window metadata created');
-      res.status(201).json({ windowId, ...data[contractId].timeWindows[windowId] });
+      res.status(201).json({ windowId, ...asset.timeWindows[windowId] });
     } catch (error) {
       logger?.error({ error: error.message }, 'Failed to create time window');
       res.status(500).json({ error: 'Failed to create time window' });
@@ -563,7 +561,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       500:
    *         description: Internal server error
    */
-  router.put('/:contractId/:windowId', adminAuth, (req, res) => {
+  router.put('/:contractId/:windowId', adminAuth, async (req, res) => {
     try {
       const { contractId, windowId } = req.params;
       const { title, description, imageUrl, termsUrl } = req.body;
@@ -572,8 +570,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
         return res.status(400).json({ error: 'Invalid contract ID' });
       }
 
-      const data = loadData();
-      const asset = data[contractId];
+      const asset = await getAsset(contractId);
       if (!asset) return res.status(404).json({ error: 'Asset not found' });
 
       if (!asset.timeWindows?.[windowId]) {
@@ -590,7 +587,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
         updatedAt: new Date().toISOString(),
       };
 
-      saveData(data);
+      await saveAsset(contractId, asset);
       cacheDel(`rwa:${contractId}`).catch(onBackgroundError('cache.invalidate', { log: logger, context: { contractId } }));
 
       timeWindowService.logEvent({
@@ -643,7 +640,7 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
    *       500:
    *         description: Internal server error
    */
-  router.delete('/:contractId/:windowId', adminAuth, (req, res) => {
+  router.delete('/:contractId/:windowId', adminAuth, async (req, res) => {
     try {
       const { contractId, windowId } = req.params;
 
@@ -651,14 +648,13 @@ export function createTimeWindowRoutes(timeWindowService, logger, adminAuth) {
         return res.status(400).json({ error: 'Invalid contract ID' });
       }
 
-      const data = loadData();
-      const asset = data[contractId];
+      const asset = await getAsset(contractId);
       if (!asset?.timeWindows?.[windowId]) {
         return res.status(404).json({ error: 'Time window not found' });
       }
 
       delete asset.timeWindows[windowId];
-      saveData(data);
+      await saveAsset(contractId, asset);
       cacheDel(`rwa:${contractId}`).catch(onBackgroundError('cache.invalidate', { log: logger, context: { contractId } }));
 
       timeWindowService.logEvent({

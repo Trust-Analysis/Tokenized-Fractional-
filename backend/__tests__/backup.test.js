@@ -51,7 +51,7 @@ describe('loadBackupConfig', () => {
     expect(cfg.retentionDays).toBe(7);
     expect(cfg.retentionMax).toBe(30);
     expect(cfg.s3).toBeNull();
-    expect(cfg.dataFiles.some((f) => f.endsWith('data.json'))).toBe(true);
+    expect(cfg.dataFiles.some((f) => f.endsWith('data.json'))).toBe(false);
     expect(cfg.dataFiles.some((f) => f.endsWith('webhooks.json'))).toBe(true);
   });
 

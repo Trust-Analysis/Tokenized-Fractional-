@@ -5,7 +5,7 @@
  *
  * Compares state across three data stores:
  *   1. Cache (Redis) — in-memory temporary storage
- *   2. Database (data.json) — persistent source of truth for asset metadata
+ *   2. Database (assets table) — persistent source of truth for asset metadata
  *   3. Blockchain (Soroban contract) — immutable ledger of transactions and state
  *
  * For each RWA asset contract, computes a digest of each store's data and
@@ -39,7 +39,7 @@ export function getCacheDigest(cachedAsset) {
 
 /**
  * Compute a digest of database state for a single contract.
- * @param {any} dbAsset — the asset data from data.json (or null if not present)
+ * @param {any} dbAsset — the asset data from the assets table (or null if not present)
  * @returns {object} { stored: <bool>, hash: <string|null>, data: <any> }
  */
 export function getDbDigest(dbAsset) {
@@ -106,7 +106,7 @@ export function getBlockchainDigest(dbAsset, contractId) {
 }
 
 /**
- * data.json fields that mirror on-chain contract state, mapped to the
+ * Database fields that mirror on-chain contract state, mapped to the
  * read-only contract function that returns the authoritative value.
  */
 export const ON_CHAIN_FIELDS = {
@@ -138,13 +138,13 @@ export function createChainReader(queryFn) {
 }
 
 /**
- * Compare a data.json record against state read from the contract.
+ * Compare a database asset record against state read from the contract.
  *
  * Only fields that are present on both sides are compared, so a record that
  * never stored e.g. `pricePerShare` does not raise a false positive.
  *
  * @param {string} contractId
- * @param {object} dbAsset — the data.json record
+ * @param {object} dbAsset — the database asset record
  * @param {object} onChainState — from a chain reader
  * @returns {array<object>} `onchain_drift` issues, one per mismatched field
  */
@@ -162,7 +162,7 @@ export function compareWithOnChainState(contractId, dbAsset, onChainState) {
       issues.push({
         type: 'onchain_drift',
         severity: 'high',
-        message: `data.json ${field} (${dbValue}) does not match on-chain value (${chainValue})`,
+        message: `Database asset ${field} (${dbValue}) does not match on-chain value (${chainValue})`,
         details: {
           contractId,
           field,

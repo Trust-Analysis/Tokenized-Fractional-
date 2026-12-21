@@ -29,7 +29,7 @@ export class AnalyticsService {
    * Get marketplace overview metrics
    * @returns {Object} Overview with total assets, volume, users, etc.
    */
-  getOverview() {
+  async getOverview() {
     const cacheKey = 'analytics:overview';
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -38,7 +38,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const approvedAssets = Object.entries(assets)
       .filter(([, asset]) => !asset.status || asset.status === 'approved')
       .map(([id, asset]) => ({ id, ...asset }));
@@ -83,7 +83,7 @@ export class AnalyticsService {
    * Get volume metrics
    * @returns {Object} Volume data with breakdowns
    */
-  getVolumeMetrics() {
+  async getVolumeMetrics() {
     const cacheKey = 'analytics:volume';
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -92,7 +92,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const approvedAssets = Object.entries(assets)
       .filter(([, asset]) => !asset.status || asset.status === 'approved')
       .map(([id, asset]) => ({ id, ...asset }));
@@ -160,7 +160,7 @@ export class AnalyticsService {
    * @param {number} limit - Number of top assets to return
    * @returns {Object} Top assets by various metrics
    */
-  getPopularAssets(limit = 10) {
+  async getPopularAssets(limit = 10) {
     const cacheKey = `analytics:popular:${limit}`;
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -169,7 +169,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const approvedAssets = Object.entries(assets)
       .filter(([, asset]) => !asset.status || asset.status === 'approved')
       .map(([id, asset]) => ({
@@ -213,7 +213,7 @@ export class AnalyticsService {
    * Get asset type analytics
    * @returns {Object} Breakdown by asset type
    */
-  getAssetTypeAnalytics() {
+  async getAssetTypeAnalytics() {
     const cacheKey = 'analytics:assetTypes';
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -222,7 +222,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const typeMetrics = {};
 
     for (const [id, asset] of Object.entries(assets)) {
@@ -272,7 +272,7 @@ export class AnalyticsService {
    * Get location-based analytics
    * @returns {Object} Breakdown by location
    */
-  getLocationAnalytics() {
+  async getLocationAnalytics() {
     const cacheKey = 'analytics:locations';
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -281,7 +281,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const locationMetrics = {};
 
     for (const [id, asset] of Object.entries(assets)) {
@@ -337,7 +337,7 @@ export class AnalyticsService {
    * Get trending insights
    * @returns {Object} Trending assets and patterns
    */
-  getTrendingInsights() {
+  async getTrendingInsights() {
     const cacheKey = 'analytics:trending';
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -346,7 +346,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const now = Date.now();
     const oneDayMs = 24 * 60 * 60 * 1000;
     const sevenDaysMs = 7 * oneDayMs;
@@ -411,7 +411,7 @@ export class AnalyticsService {
    * @param {number} days - Number of days to include
    * @returns {Object} Time-series data points
    */
-  getTimeSeriesData(metric = 'assets', days = 30) {
+  async getTimeSeriesData(metric = 'assets', days = 30) {
     const cacheKey = `analytics:timeseries:${metric}:${days}`;
     if (this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey);
@@ -420,7 +420,7 @@ export class AnalyticsService {
       }
     }
 
-    const assets = this.dataService.loadData();
+    const assets = await this.dataService.loadData();
     const now = new Date();
     const oneDayMs = 24 * 60 * 60 * 1000;
 
@@ -474,17 +474,36 @@ export class AnalyticsService {
    * Get comprehensive dashboard data
    * @returns {Object} All key metrics for dashboard
    */
-  getDashboard() {
+  async getDashboard() {
+    const [
+      overview,
+      volumeMetrics,
+      popularAssets,
+      assetTypeAnalytics,
+      locationAnalytics,
+      trendingInsights,
+      assetsTimeSeries,
+      valueTimeSeries,
+    ] = await Promise.all([
+      this.getOverview(),
+      this.getVolumeMetrics(),
+      this.getPopularAssets(5),
+      this.getAssetTypeAnalytics(),
+      this.getLocationAnalytics(),
+      this.getTrendingInsights(),
+      this.getTimeSeriesData('assets', 30),
+      this.getTimeSeriesData('value', 30),
+    ]);
     return {
-      overview: this.getOverview(),
-      volumeMetrics: this.getVolumeMetrics(),
-      popularAssets: this.getPopularAssets(5),
-      assetTypeAnalytics: this.getAssetTypeAnalytics(),
-      locationAnalytics: this.getLocationAnalytics(),
-      trendingInsights: this.getTrendingInsights(),
+      overview,
+      volumeMetrics,
+      popularAssets,
+      assetTypeAnalytics,
+      locationAnalytics,
+      trendingInsights,
       timeSeries: {
-        assets: this.getTimeSeriesData('assets', 30),
-        value: this.getTimeSeriesData('value', 30),
+        assets: assetsTimeSeries,
+        value: valueTimeSeries,
       },
     };
   }
@@ -528,8 +547,8 @@ export class AnalyticsService {
   /**
    * Capacity planning & predictive usage analytics (linear trend forecasting).
    */
-  getCapacityPlanningForecast(daysAhead = 30) {
-    const historical = this.getTimeSeriesData('value', 30).timeSeries;
+  async getCapacityPlanningForecast(daysAhead = 30) {
+    const historical = (await this.getTimeSeriesData('value', 30)).timeSeries;
     const n = historical.length;
     if (n < 2) {
       return { forecast: [], projectedGrowthRate: '0%' };
@@ -571,8 +590,8 @@ export class AnalyticsService {
   /**
    * Export analytics data in JSON or CSV format with Role-Based Access Control filtering.
    */
-  exportAnalyticsData(format = 'json', role = 'admin') {
-    const rawData = this.getDashboard();
+  async exportAnalyticsData(format = 'json', role = 'admin') {
+    const rawData = await this.getDashboard();
 
     // Mask sensitive details if role is not admin
     if (role !== 'admin') {

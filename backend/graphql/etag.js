@@ -23,26 +23,17 @@
  */
 
 import { createHash } from 'crypto';
-import { statSync } from 'fs';
 
 let mutationCounter = 0;
 
 /**
  * Return the current ledger revision.
  *
- * The revision combines the underlying data file's last-modified timestamp
- * (deterministic across process restarts) with an in-process mutation counter
- * so every write produces a strictly new revision.
+ * The revision combines a process-local mutation counter with a constant seed.
+ * The API invalidates it after writes; it no longer depends on local asset files.
  */
 export function getLedgerRevision() {
-  let base = '0';
-  const dataFile = process.env.DATA_FILE || 'data.json';
-  try {
-    base = String(statSync(dataFile).mtimeMs);
-  } catch {
-    // Data file is absent — fall back to a fixed base revision.
-  }
-  return `${base}:${mutationCounter}`;
+  return `database:${mutationCounter}`;
 }
 
 /**

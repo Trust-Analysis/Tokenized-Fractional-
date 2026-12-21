@@ -85,12 +85,12 @@ export const typeDefs = parse(`#graphql
 export function createAssetsSubgraph(dataLayer) {
   const resolvers = {
     RWA: {
-      __resolveReference(representation) {
+      async __resolveReference(representation) {
         const { contractId } = representation;
         const cached = entityCache.get('RWA', contractId);
         if (cached) return cached;
 
-        const data = dataLayer ? dataLayer.loadData() : {};
+        const data = dataLayer ? await dataLayer.loadData() : {};
         const asset = data[contractId];
         if (!asset) return null;
 
@@ -108,10 +108,10 @@ export function createAssetsSubgraph(dataLayer) {
     },
 
     Query: {
-      assets: (_parent, args) => {
+      assets: async (_parent, args) => {
         if (!dataLayer) return [];
         const { filter, limit = 50, offset = 0 } = args;
-        const allAssets = Object.entries(dataLayer.loadData()).map(([contractId, data]) => ({
+        const allAssets = Object.entries(await dataLayer.loadData()).map(([contractId, data]) => ({
           contractId,
           ...data,
           isPaused: data.paused || false,
@@ -139,17 +139,17 @@ export function createAssetsSubgraph(dataLayer) {
         return filtered.slice(offset, offset + limit);
       },
 
-      assetsCount: () => {
+      assetsCount: async () => {
         if (!dataLayer) return 0;
-        return Object.keys(dataLayer.loadData()).length;
+        return Object.keys(await dataLayer.loadData()).length;
       },
 
-      asset: (_parent, args) => {
+      asset: async (_parent, args) => {
         if (!dataLayer) return null;
         const cached = entityCache.get('RWA', args.contractId);
         if (cached) return cached;
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const asset = data[args.contractId];
         if (!asset) return null;
 
@@ -165,10 +165,10 @@ export function createAssetsSubgraph(dataLayer) {
         return result;
       },
 
-      searchAssets: (_parent, args) => {
+      searchAssets: async (_parent, args) => {
         if (!dataLayer) return [];
         const { query, limit = 20 } = args;
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const scored = dataLayer.scoreSearch ? dataLayer.scoreSearch(query, data) : [];
 
         return scored.slice(0, limit).map(({ contractId }) => ({
@@ -180,12 +180,12 @@ export function createAssetsSubgraph(dataLayer) {
         }));
       },
 
-      pendingAssets: (_parent, _args, context) => {
+      pendingAssets: async (_parent, _args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can view pending assets');
         }
         if (!dataLayer) return [];
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         return Object.entries(data)
           .filter(([, asset]) => asset.pending === true)
           .map(([contractId, asset]) => ({
@@ -197,11 +197,11 @@ export function createAssetsSubgraph(dataLayer) {
           }));
       },
 
-      statistics: () => {
+      statistics: async () => {
         if (!dataLayer) {
           return { totalAssets: 0, pendingAssets: 0, totalSharesAvailable: 0, averagePricePerShare: 0 };
         }
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const assets = Object.values(data);
         const pendingCount = assets.filter(a => a.pending === true).length;
         const totalShares = assets.reduce((sum, a) => sum + (a.availableShares || 0), 0);
@@ -218,7 +218,7 @@ export function createAssetsSubgraph(dataLayer) {
     },
 
     Mutation: {
-      createAsset: (_parent, args, context) => {
+      createAsset: async (_parent, args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can create assets');
         }
@@ -243,20 +243,20 @@ export function createAssetsSubgraph(dataLayer) {
         };
 
         if (dataLayer) {
-          const data = dataLayer.loadData();
+          const data = await dataLayer.loadData();
           if (data[contractId]) {
             throw new Error(`Asset with contract ID ${contractId} already exists`);
           }
           data[contractId] = newAsset;
-          dataLayer.saveData(data);
-          if (dataLayer.syncSearchIndex) dataLayer.syncSearchIndex();
+          await dataLayer.saveData(data);
+          if (dataLayer.syncSearchIndex) await dataLayer.syncSearchIndex();
         }
 
         entityCache.invalidate('RWA', contractId);
         return { contractId, ...newAsset, isPaused: false };
       },
 
-      updateAsset: (_parent, args, context) => {
+      updateAsset: async (_parent, args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can update assets');
         }
@@ -265,7 +265,7 @@ export function createAssetsSubgraph(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer ? dataLayer.loadData() : {};
+        const data = dataLayer ? await dataLayer.loadData() : {};
         const existing = data[contractId];
         if (!existing) throw new Error('Asset not found');
 
@@ -281,15 +281,15 @@ export function createAssetsSubgraph(dataLayer) {
 
         data[contractId] = updated;
         if (dataLayer) {
-          dataLayer.saveData(data);
-          if (dataLayer.syncSearchIndex) dataLayer.syncSearchIndex();
+          await dataLayer.saveData(data);
+          if (dataLayer.syncSearchIndex) await dataLayer.syncSearchIndex();
         }
 
         entityCache.invalidate('RWA', contractId);
         return { contractId, ...updated, isPaused: updated.paused || false };
       },
 
-      deleteAsset: (_parent, args, context) => {
+      deleteAsset: async (_parent, args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can delete assets');
         }
@@ -298,68 +298,68 @@ export function createAssetsSubgraph(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer ? dataLayer.loadData() : {};
+        const data = dataLayer ? await dataLayer.loadData() : {};
         if (!data[contractId]) throw new Error('Asset not found');
 
         delete data[contractId];
         if (dataLayer) {
-          dataLayer.saveData(data);
-          if (dataLayer.syncSearchIndex) dataLayer.syncSearchIndex();
+          await dataLayer.saveData(data);
+          if (dataLayer.syncSearchIndex) await dataLayer.syncSearchIndex();
         }
 
         entityCache.invalidate('RWA', contractId);
         return true;
       },
 
-      approveAsset: (_parent, args, context) => {
+      approveAsset: async (_parent, args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can approve assets');
         }
         const { contractId } = args;
-        const data = dataLayer ? dataLayer.loadData() : {};
+        const data = dataLayer ? await dataLayer.loadData() : {};
         const asset = data[contractId];
         if (!asset) throw new Error('Asset not found');
 
         asset.pending = false;
         asset.updatedAt = new Date().toISOString();
         data[contractId] = asset;
-        if (dataLayer) dataLayer.saveData(data);
+        if (dataLayer) await dataLayer.saveData(data);
 
         entityCache.invalidate('RWA', contractId);
         return { contractId, ...asset, isPaused: asset.paused || false };
       },
 
-      pauseAsset: (_parent, args, context) => {
+      pauseAsset: async (_parent, args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can pause assets');
         }
         const { contractId } = args;
-        const data = dataLayer ? dataLayer.loadData() : {};
+        const data = dataLayer ? await dataLayer.loadData() : {};
         const asset = data[contractId];
         if (!asset) throw new Error('Asset not found');
 
         asset.paused = true;
         asset.updatedAt = new Date().toISOString();
         data[contractId] = asset;
-        if (dataLayer) dataLayer.saveData(data);
+        if (dataLayer) await dataLayer.saveData(data);
 
         entityCache.invalidate('RWA', contractId);
         return { contractId, ...asset, isPaused: true };
       },
 
-      unpauseAsset: (_parent, args, context) => {
+      unpauseAsset: async (_parent, args, context) => {
         if (!context?.isAdmin) {
           throw new Error('Unauthorized: Only admins can unpause assets');
         }
         const { contractId } = args;
-        const data = dataLayer ? dataLayer.loadData() : {};
+        const data = dataLayer ? await dataLayer.loadData() : {};
         const asset = data[contractId];
         if (!asset) throw new Error('Asset not found');
 
         asset.paused = false;
         asset.updatedAt = new Date().toISOString();
         data[contractId] = asset;
-        if (dataLayer) dataLayer.saveData(data);
+        if (dataLayer) await dataLayer.saveData(data);
 
         entityCache.invalidate('RWA', contractId);
         return { contractId, ...asset, isPaused: false };

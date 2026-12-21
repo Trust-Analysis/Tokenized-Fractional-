@@ -52,24 +52,19 @@ async function writeCheckLog(report) {
 }
 
 /**
- * Load all asset data from the database (JSON file).
+ * Load all asset data through the authoritative asset repository.
  * @param {function} loadDataFn — the loadData() function from index.js
- * @returns {object} { contractId: asset metadata, ... }
+ * @returns {Promise<object>} { contractId: asset metadata, ... }
  */
-function getAllAssetsFromDb(loadDataFn) {
-  try {
-    return loadDataFn();
-  } catch (err) {
-    logger.error({ err }, 'Failed to load assets from database');
-    return {};
-  }
+async function getAllAssetsFromDb(loadDataFn) {
+  return loadDataFn();
 }
 
 /**
  * Run a single consistency check across all assets.
  * Returns a summary report of all checks.
  * When `chainReader` is supplied (see createChainReader() in consistency.js),
- * each data.json record is also compared against the contract's on-chain
+ * each database asset record is also compared against the contract's on-chain
  * state and any drift is reported as an `onchain_drift` issue.
  * @param {object} context — { loadDataFn, cacheFn?, chainReader? }
  * @returns {object} summary report
@@ -83,7 +78,7 @@ export async function runConsistencyCheck(context = {}) {
   }
 
   const startTime = Date.now();
-  const dbAssets = getAllAssetsFromDb(loadDataFn);
+  const dbAssets = await getAllAssetsFromDb(loadDataFn);
   const reports = [];
 
   logger.info({ assetCount: Object.keys(dbAssets).length }, 'Starting consistency check');
@@ -104,7 +99,7 @@ export async function runConsistencyCheck(context = {}) {
         if (driftIssues.length > 0) {
           report.issues.push(...driftIssues);
           report.recommendations.push(
-            'Action: Re-sync data.json from on-chain state (the contract is authoritative)'
+            'Action: reconcile the database asset record with on-chain state (the contract is authoritative)'
           );
           report.hasIssues = true;
           report.issueCount = report.issues.length;

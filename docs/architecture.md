@@ -26,6 +26,22 @@ graph TD
     Admin -->|Deploys & Initializes| Contract
 ```
 
+## Backend Structure
+
+The backend has one production entrypoint: `backend/src/server.js`. The
+`backend/package.json` `main`, `start`, and `dev` settings all point to it.
+`src/server.js` initializes the services and starts listening; `src/app.js`
+builds the Express app and mounts the modular route handlers in `src/routes/`.
+Supporting code is organized under `src/middleware/`, `src/services/`,
+`src/repositories/`, `src/federation/`, and `src/utils/`.
+
+`backend/index.js` is a compatibility module for existing imports, not a second
+server or route table. New routes and middleware belong in `src/routes/` and
+`src/app.js`, respectively. Docker, Kubernetes, Render, and Jenkins use the
+same production entrypoint (directly or through `npm start`). See
+[`backend/docs/ENTRYPOINT_CONSOLIDATION.md`](../backend/docs/ENTRYPOINT_CONSOLIDATION.md)
+for the route and behavior inventory from the consolidation.
+
 ## Data Flow Diagrams
 
 ### Buy Shares Flow

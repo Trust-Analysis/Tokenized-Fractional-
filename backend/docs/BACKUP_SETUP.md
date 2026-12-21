@@ -14,7 +14,7 @@ This guide provides detailed setup and configuration instructions for the automa
 │  ┌──────────────┐                                          │
 │  │  Data Sources│                                          │
 │  ├──────────────┤                                          │
-│  │ - data.json  │                                          │
+│  │ - assets DB  │                                          │
 │  │ - webhooks   │                                          │
 │  │ - database   │                                          │
 │  └──────┬───────┘                                          │

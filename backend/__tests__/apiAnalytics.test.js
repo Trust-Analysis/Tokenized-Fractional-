@@ -39,8 +39,8 @@ describe('Comprehensive API Analytics Dashboard (#290)', () => {
   });
 
   describe('Capacity Planning & Predictive Analytics', () => {
-    it('forecasts future capacity and growth rates based on linear trend analysis', () => {
-      const forecast = analyticsService.getCapacityPlanningForecast(30);
+    it('forecasts future capacity and growth rates based on linear trend analysis', async () => {
+      const forecast = await analyticsService.getCapacityPlanningForecast(30);
 
       expect(forecast.projectedGrowthRate).toBeDefined();
       expect(forecast.forecast.length).toBe(30);
@@ -49,16 +49,16 @@ describe('Comprehensive API Analytics Dashboard (#290)', () => {
   });
 
   describe('Role-Based Export Capabilities', () => {
-    it('exports data as CSV correctly', () => {
-      const csvExport = analyticsService.exportAnalyticsData('csv', 'admin');
+    it('exports data as CSV correctly', async () => {
+      const csvExport = await analyticsService.exportAnalyticsData('csv', 'admin');
 
       expect(csvExport.format).toBe('csv');
       expect(csvExport.contentType).toBe('text/csv');
       expect(csvExport.data).toContain('Total Assets');
     });
 
-    it('masks sensitive analytics fields when non-admin role exports JSON', () => {
-      const jsonExport = analyticsService.exportAnalyticsData('json', 'viewer');
+    it('masks sensitive analytics fields when non-admin role exports JSON', async () => {
+      const jsonExport = await analyticsService.exportAnalyticsData('json', 'viewer');
 
       expect(jsonExport.format).toBe('json');
       expect(jsonExport.contentType).toBe('application/json');

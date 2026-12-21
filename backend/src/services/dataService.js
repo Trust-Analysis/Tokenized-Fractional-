@@ -2,18 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * src/services/dataService.js — data persistence layer.
- * Reads and writes asset data and webhook data from/to JSON files.
- * Also owns the full-text search index.
+ * src/services/dataService.js — webhook file persistence and asset search helpers.
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
-import fs from 'fs/promises';
-import { constants } from 'fs';
+import { existsSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
-import { DATA_FILE, WEBHOOK_DATA_FILE } from '../config.js';
+import { WEBHOOK_DATA_FILE } from '../config.js';
 import { logger } from './logger.js';
+import { checkAssetStorageHealth, loadAssets, replaceAssets } from '../repositories/assetRepository.js';
+import { writeJsonFileAtomically } from '../utils/atomicJsonFile.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // Resolve relative to the backend root (two levels up from src/services/)
@@ -21,33 +19,9 @@ const BACKEND_ROOT = join(__dirname, '..', '..');
 
 // ── Asset data ────────────────────────────────────────────────────────────────
 
-function getDataFile() {
-  return join(BACKEND_ROOT, DATA_FILE);
-}
-
-export async function checkStorageHealth() {
-  try {
-    await fs.access(dirname(getDataFile()), constants.R_OK | constants.W_OK);
-    return { status: 'ok' };
-  } catch {
-    return { status: 'error', message: 'Data storage is not accessible' };
-  }
-}
-
-export function loadData() {
-  const file = getDataFile();
-  if (!existsSync(file)) return {};
-  try {
-    return JSON.parse(readFileSync(file, 'utf-8'));
-  } catch {
-    logger.error('Corrupted data file, starting fresh');
-    return {};
-  }
-}
-
-export function saveData(data) {
-  writeFileSync(getDataFile(), JSON.stringify(data, null, 2), 'utf-8');
-}
+export const loadData = loadAssets;
+export const saveData = replaceAssets;
+export const checkStorageHealth = checkAssetStorageHealth;
 
 // ── Webhook data ──────────────────────────────────────────────────────────────
 
@@ -60,14 +34,27 @@ export function loadWebhooks() {
   if (!existsSync(file)) return {};
   try {
     return JSON.parse(readFileSync(file, 'utf-8'));
-  } catch {
-    logger.error('Corrupted webhook data file, starting fresh');
-    return {};
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const backupFile = `${file}.bak`;
+    if (!existsSync(backupFile)) {
+      logger.error({ err: error, file }, 'Webhook data file is corrupted and has no backup');
+      throw error;
+    }
+
+    try {
+      const backupData = JSON.parse(readFileSync(backupFile, 'utf-8'));
+      logger.warn({ file, backupFile }, 'Recovered webhook data from backup');
+      return backupData;
+    } catch (backupError) {
+      logger.error({ err: backupError, file, backupFile }, 'Webhook data and backup are corrupted');
+      throw backupError;
+    }
   }
 }
 
 export function saveWebhooks(data) {
-  writeFileSync(getWebhookFile(), JSON.stringify(data, null, 2), 'utf-8');
+  writeJsonFileAtomically(getWebhookFile(), data);
 }
 
 // ── Full-Text Search Index ────────────────────────────────────────────────────
@@ -127,19 +114,15 @@ export function buildSearchIndex(data) {
  * Ensure the index is built (lazy init).
  */
 function getSearchIndex() {
-  if (!_searchIndex) buildSearchIndex(loadData());
+  if (!_searchIndex) buildSearchIndex({});
   return _searchIndex;
 }
 
 /**
  * Sync the search index after data mutations (fire-and-forget safe).
  */
-export function syncSearchIndex() {
-  try {
-    buildSearchIndex(loadData());
-  } catch (err) {
-    logger.error({ err }, 'Failed to sync search index');
-  }
+export async function syncSearchIndex() {
+  buildSearchIndex(await loadData());
 }
 
 /**
@@ -147,6 +130,7 @@ export function syncSearchIndex() {
  * Returns an array of { contractId, score } sorted descending.
  */
 export function scoreSearch(query, data) {
+  if (!_searchIndex) buildSearchIndex(data);
   const { index, totalDocs } = getSearchIndex();
   const terms = tokenize(query);
   if (terms.length === 0) {
