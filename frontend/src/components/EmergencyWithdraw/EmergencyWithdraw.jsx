@@ -96,7 +96,7 @@ export default function EmergencyWithdraw({ publicKey }) {
             nativeToScVal(parsedAmount, { type: 'i128' }),
           ),
         )
-        .setTimeout(30)
+        .setTimeout(180)
         .build();
 
       const simulation = await server.simulateTransaction(tx);

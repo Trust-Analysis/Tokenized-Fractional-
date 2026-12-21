@@ -275,3 +275,5 @@ describe('errorMapper structured codes and overlap tests (#1272)', () => {
     expect(mapped.code).toBe('INSUFFICIENT_AVAILABLE_SHARES');
   });
 });
+
+describe("txTOO_LATE retry mapping (#1265)",()=>{it("maps txTOO_LATE to TX_TOO_LATE with retry guidance",()=>{const m=mapError(new Error("Transaction failed: txTOO_LATE"));expect(m.code).toBe("TX_TOO_LATE");expect(m.nextStep).toMatch(/retry/i)})});

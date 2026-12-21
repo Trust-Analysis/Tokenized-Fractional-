@@ -109,7 +109,7 @@ export default function PauseControl({ publicKey }) {
         networkPassphrase: NETWORK_PASSPHRASE,
       })
         .addOperation(contract.call(fnName))
-        .setTimeout(30)
+        .setTimeout(180)
         .build();
 
       const simulation = await server.simulateTransaction(tx);
