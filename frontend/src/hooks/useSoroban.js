@@ -228,8 +228,11 @@ export function useSorobanWrite(fnName) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
+  const inFlightRef = useRef(false);
 
   const execute = useCallback(async (args = [], options = {}) => {
+    if (inFlightRef.current) return null;
+    inFlightRef.current = true;
     if (!publicKey) throw new Error("Wallet not connected");
     const canonicalFn = resolveCanonicalFn(fnName);
     setLoading(true);
@@ -296,6 +299,7 @@ export function useSorobanWrite(fnName) {
       if (options.onError) options.onError(err, mapped);
       throw err;
     } finally {
+      inFlightRef.current = false;
       setLoading(false);
     }
   }, [publicKey, fnName]);
