@@ -349,11 +349,6 @@ class WebhookService {
         : this.deliverWebhook(webhook, eventType, eventData)
     )));
   }
-    const eventId = randomUUID();
-    const timestamp = new Date().toISOString();
-    const deliveryPromises = matchingWebhooks.map(webhook =>
-      this.deliverWebhook(webhook, eventType, eventData, 1, eventId, timestamp)
-    );
 
   /**
    * Persist a delivery before a worker attempts it.
@@ -381,13 +376,6 @@ class WebhookService {
   }
 
   /**
-   * Execute exactly one attempt. Retry scheduling is owned by the durable worker.
-   */
-  async deliverWebhook(webhook, eventType, eventData, attempt = 1, outboxId = randomUUID(), timestamp = new Date().toISOString()) {
-    const deliveryId = randomUUID();
-    
-    let payload = {
-      id: outboxId,
    * Execute webhook delivery with retry logic and backoff.
    * eventId and timestamp stay constant for every attempt of the same event;
    * only attempt changes, allowing receivers to deduplicate safely.

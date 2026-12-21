@@ -25,7 +25,7 @@ import {
   parsePercent,
   readDiskUsage,
   readDiskUsageSync,
-  resolveDataDirectory,
+  resolveBackendStorageDirectory,
   resolveThresholds,
 } from '../src/utils/diskUsage.js';
 import { EXIT_CODES, main, parseArgs, resolveTargetPath } from '../scripts/check-disk-usage.js';
@@ -134,15 +134,13 @@ describe('formatBytes', () => {
   });
 });
 
-describe('resolveDataDirectory', () => {
+describe('resolveBackendStorageDirectory', () => {
   test('resolves the directory holding the default DATA_FILE', () => {
-    expect(resolveDataDirectory('/srv/backend', {})).toBe('/srv/backend');
+    expect(resolveBackendStorageDirectory('/srv/backend')).toBe('/srv/backend');
   });
 
-  test('follows a nested DATA_FILE into its directory', () => {
-    expect(resolveDataDirectory('/srv/backend', { DATA_FILE: 'var/data.json' })).toBe(
-      '/srv/backend/var',
-    );
+  test('uses the backend root rather than an asset data file path', () => {
+    expect(resolveBackendStorageDirectory('/srv/backend')).toBe('/srv/backend');
   });
 });
 
@@ -233,7 +231,7 @@ describe('check-disk-usage CLI', () => {
     expect(() => parseArgs(['--warn', '--json'])).toThrow(/requires a value/);
   });
 
-  test('resolveTargetPath prefers the flag, then DISK_USAGE_PATH, then DATA_FILE', () => {
+  test('resolveTargetPath prefers the flag, then DISK_USAGE_PATH, then backend root', () => {
     expect(resolveTargetPath({ path: '/tmp' }, {})).toBe('/tmp');
     expect(resolveTargetPath({}, { DISK_USAGE_PATH: '/var/data' })).toBe('/var/data');
     expect(resolveTargetPath({}, {})).toMatch(/backend$/);

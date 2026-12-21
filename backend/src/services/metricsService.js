@@ -16,7 +16,7 @@
  * - Active WebSocket connections (gauge, kept accurate by the heartbeat, issue #1249)
  * - WebSocket heartbeat terminations, rate-limit drops and disconnects (counters, #1249/#1250)
  * - Database connection pool utilization (gauges)
- * - Disk usage on the volume holding DATA_FILE (gauge, issue #801)
+ * - Disk usage on the backend filesystem (gauge, issue #801)
  * - WebSocket dead-letter-queue size, drops and failures (gauges, issue #902)
  * - Node.js default runtime metrics (memory, CPU, event loop lag)
  *
@@ -34,9 +34,10 @@ import prometheus from 'express-prom-bundle';
 import { wsManager } from '../../websocket.js';
 import { websocketDLQService } from './websocketDLQService.js';
 import { getPoolStats, getDatabase } from './database.js';
-import { readDiskUsageSync, resolveDataDirectory } from '../utils/diskUsage.js';
+import { readDiskUsageSync, resolveBackendStorageDirectory } from '../utils/diskUsage.js';
 import { verifyAdminKey } from '../utils/adminKey.js';
 import { loadData } from './dataService.js';
+import { logger } from './logger.js';
 
 const promClient = prometheus.promClient;
 const register = promClient.register;
@@ -188,10 +189,10 @@ const BACKEND_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..'
 
 export const diskUsageRatio = getOrRegister(promClient.Gauge, {
   name: 'disk_usage_ratio',
-  help: 'Disk usage ratio (used / total) for the volume holding DATA_FILE',
+  help: 'Disk usage ratio (used / total) for the backend filesystem',
   collect() {
     try {
-      const usage = readDiskUsageSync(resolveDataDirectory(BACKEND_ROOT));
+      const usage = readDiskUsageSync(resolveBackendStorageDirectory(BACKEND_ROOT));
       if (usage.status === 'unknown' || !usage.totalBytes) {
         this.set(0);
       } else {
@@ -205,10 +206,10 @@ export const diskUsageRatio = getOrRegister(promClient.Gauge, {
 
 export const diskAvailableBytes = getOrRegister(promClient.Gauge, {
   name: 'disk_available_bytes',
-  help: 'Bytes available to this process on the volume holding DATA_FILE',
+  help: 'Bytes available to this process on the backend filesystem',
   collect() {
     try {
-      const usage = readDiskUsageSync(resolveDataDirectory(BACKEND_ROOT));
+      const usage = readDiskUsageSync(resolveBackendStorageDirectory(BACKEND_ROOT));
       this.set(usage.availableBytes || 0);
     } catch {
       this.set(0);
@@ -308,13 +309,13 @@ export function setMetricsApiKeyService(service) {
 export const rwaTotalAssets = getOrRegister(promClient.Gauge, {
   name: 'rwa_total_assets',
   help: 'Total number of tokenized fractional real-world assets registered on the platform',
-  collect() {
+  async collect() {
     try {
-      const data = loadData();
+      const data = await loadData();
       const count = data && typeof data === 'object' ? Object.keys(data).length : 0;
       this.set(count);
-    } catch {
-      this.set(0);
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to collect total asset metric');
     }
   },
 });
@@ -326,9 +327,9 @@ export const rwaAssetsByType = getOrRegister(promClient.Gauge, {
   name: 'rwa_assets_by_type',
   help: 'Total number of tokenized fractional real-world assets by asset type',
   labelNames: ['asset_type'],
-  collect() {
+  async collect() {
     try {
-      const data = loadData();
+      const data = await loadData();
       const counts = {};
       if (data && typeof data === 'object') {
         for (const asset of Object.values(data)) {
@@ -339,8 +340,8 @@ export const rwaAssetsByType = getOrRegister(promClient.Gauge, {
       for (const [type, count] of Object.entries(counts)) {
         this.set({ asset_type: type }, count);
       }
-    } catch {
-      // Ignored during collection failure
+    } catch (error) {
+      logger.error({ err: error }, 'Failed to collect asset type metrics');
     }
   },
 });

@@ -21,8 +21,6 @@ x-backend-common: &backend-common
     - path: ./backend/.env
       required: false
   volumes:
-    # Persist data.json across restarts
-    - backend-data:/app/data
     # Mount TLS certificates (read-only) — used for Redis mTLS and reference
     - ./certs:/etc/ssl/rwa:ro
   healthcheck:

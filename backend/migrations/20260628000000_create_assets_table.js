@@ -10,8 +10,8 @@
 export async function up(knex) {
   await knex.schema.createTable('assets', (table) => {
     table.string('contract_id').primary();
-    table.string('name').notNullable();
-    table.string('symbol').notNullable();
+    table.string('name');
+    table.string('symbol');
     table.text('description');
     table.string('image_url');
     table.string('asset_type');

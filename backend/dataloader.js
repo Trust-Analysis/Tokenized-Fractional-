@@ -223,7 +223,7 @@ async function batchAssets(contractIds, dataLayer, cache) {
     }
 
     if (missingKeys.length > 0) {
-      const data = dataLayer.loadData();
+      const data = await dataLayer.loadData();
       missingKeys.forEach((contractId, i) => {
         const targetIndex = missingIndices[i];
         const asset = data[contractId];
@@ -263,7 +263,7 @@ async function batchDocuments(contractIds, dataLayer) {
   globalMetrics.totalKeysBatched += contractIds.length;
 
   try {
-    const data = dataLayer.loadData();
+    const data = await dataLayer.loadData();
     const results = contractIds.map((contractId) => {
       const asset = data[contractId];
       if (!asset || !asset.documents) return [];
@@ -290,7 +290,7 @@ async function batchPriceHistory(contractIds, dataLayer) {
   globalMetrics.totalKeysBatched += contractIds.length;
 
   try {
-    const data = dataLayer.loadData();
+    const data = await dataLayer.loadData();
 
     // For each contractId, try Redis cache first, then fall back to in-memory data
     const results = await Promise.all(contractIds.map(async (contractId) => {
@@ -327,7 +327,7 @@ async function batchTransactions(keys, dataLayer) {
   globalMetrics.totalKeysBatched += keys.length;
 
   try {
-    const data = dataLayer.loadData();
+    const data = await dataLayer.loadData();
     const allTxs = [];
     Object.entries(data).forEach(([contractId, asset]) => {
       if (Array.isArray(asset.transactions)) {

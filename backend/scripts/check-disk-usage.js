@@ -20,8 +20,8 @@
  *   node scripts/check-disk-usage.js --path /var/data
  *   node scripts/check-disk-usage.js --warn 75 --critical 85
  *
- * The default target is the directory that holds DATA_FILE, because that is the
- * volume whose exhaustion would actually break the API.
+ * The default target is the backend directory; set DISK_USAGE_PATH to monitor a
+ * different mounted filesystem.
  *
  * See docs/disk-usage-monitoring.md for the response procedure and for how to
  * wire this into the hosting platform.
@@ -36,7 +36,7 @@ import {
   STATUS_UNKNOWN,
   STATUS_WARN,
   readDiskUsage,
-  resolveDataDirectory,
+  resolveBackendStorageDirectory,
   resolveThresholds,
 } from '../src/utils/diskUsage.js';
 
@@ -93,14 +93,14 @@ export function parseArgs(argv) {
 export function resolveTargetPath(options, env = process.env) {
   if (options.path) return resolve(options.path);
   if (env.DISK_USAGE_PATH) return resolve(env.DISK_USAGE_PATH);
-  return resolveDataDirectory(BACKEND_ROOT, env);
+  return resolveBackendStorageDirectory(BACKEND_ROOT);
 }
 
 const HELP = `Usage: node scripts/check-disk-usage.js [options]
 
 Options:
   --path <dir>       directory whose filesystem to measure
-                     (default: the directory holding DATA_FILE)
+                     (default: the backend directory)
   --warn <percent>   override DISK_USAGE_WARN_PERCENT
   --critical <pct>   override DISK_USAGE_CRITICAL_PERCENT
   --json             emit a single JSON object instead of a log line

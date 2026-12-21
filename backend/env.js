@@ -22,20 +22,6 @@ function isValidHttpUrl(value) {
   }
 }
 
-/**
- * Reject absolute paths, traversal and unexpected extensions for file-backed
- * stores so a bad DATA_FILE cannot make the service read/write outside the
- * backend directory.
- */
-function isSafeRelativeFile(value, extension) {
-  const trimmed = String(value).trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith('/') || trimmed.startsWith('\\')) return false;
-  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) return false;
-  if (trimmed.split(/[\\/]/).includes('..')) return false;
-  return trimmed.toLowerCase().endsWith(extension);
-}
-
 function redact(rule, value) {
   if (!rule.secret) return value;
   return value ? '<redacted>' : value;
@@ -111,13 +97,6 @@ const RULES = [
     invalid: 'each entry must be a valid http(s) origin or "*"',
   },
   {
-    key: 'DATA_FILE',
-    required: true,
-    description: 'Path to the JSON asset data file, relative to the backend directory',
-    validate: (v) => isSafeRelativeFile(v, '.json'),
-    invalid: 'must be a relative path ending in ".json" without ".." segments',
-  },
-  {
     key: 'PORT',
     required: false,
     description: 'Port the server listens on (default: 3001)',
@@ -149,7 +128,10 @@ const RULES = [
     key: 'WEBHOOK_DATA_FILE',
     required: false,
     description: 'Path to the JSON webhook store (default: webhooks.json)',
-    validate: (v) => isSafeRelativeFile(v, '.json'),
+    validate: (v) => v.trim().toLowerCase().endsWith('.json')
+      && !v.trim().startsWith('/')
+      && !v.trim().startsWith('\\')
+      && !v.trim().split(/[\\/]/).includes('..'),
     invalid: 'must be a relative path ending in ".json" without ".." segments',
   },
   {
@@ -226,6 +208,14 @@ export function collectEnvErrors(env = process.env) {
   // list or a '*' wildcard would let any website call the API with a user's
   // credentials, so production refuses to boot (see src/middleware/cors.js).
   if (env.NODE_ENV === 'production') {
+    const databaseUrl = String(env.DATABASE_URL || '').trim();
+    if (!/^postgres(?:ql)?:\/\//i.test(databaseUrl)) {
+      errors.push({
+        key: 'DATABASE_URL',
+        message: 'DATABASE_URL is required in production and must use the postgres:// or postgresql:// scheme',
+      });
+    }
+
     const origins = String(env.CORS_ORIGINS || '')
       .split(',')
       .map((s) => s.trim())

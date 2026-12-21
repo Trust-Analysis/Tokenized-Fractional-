@@ -33,7 +33,7 @@
 
 import { spawn, spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
-import { existsSync, readFileSync, unlinkSync } from 'fs';
+import { readFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -45,7 +45,6 @@ const README_BASE_URL = 'http://localhost:3001';
 const START_MARKER = '<!-- readme-api-examples:start -->';
 const END_MARKER = '<!-- readme-api-examples:end -->';
 const STATUS_MARKER = '__README_EXAMPLE_HTTP_STATUS__:';
-const DATA_FILE = 'readme-examples-data.json';
 
 // ── README parsing ────────────────────────────────────────────────────────────
 
@@ -185,20 +184,13 @@ async function waitForHealth(baseUrl, child, timeoutMs = 30000) {
   throw new Error(`backend did not become healthy at ${baseUrl} within ${timeoutMs}ms`);
 }
 
-function removeDataFile() {
-  const file = join(BACKEND_DIR, DATA_FILE);
-  if (existsSync(file)) unlinkSync(file);
-}
-
 function startBackend(port, apiKey) {
-  removeDataFile();
   const env = {
     ...process.env,
-    NODE_ENV: 'development',
+    NODE_ENV: 'test',
     PORT: String(port),
     ADMIN_API_KEY: apiKey,
     CORS_ORIGINS: 'http://localhost:5173',
-    DATA_FILE,
     LOG_LEVEL: process.env.LOG_LEVEL || 'warn',
   };
   // Examples assume a bare backend: no Redis cache and no consistency scheduler.
@@ -238,7 +230,6 @@ async function main() {
     }
   } finally {
     if (child) child.kill();
-    if (!external) removeDataFile();
   }
 
   if (failures > 0) {

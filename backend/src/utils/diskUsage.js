@@ -4,12 +4,8 @@
 /**
  * diskUsage.js — issue #801
  *
- * The backend persists asset metadata to a file on the instance's local disk
- * (`DATA_FILE`, default `data.json`, resolved next to `backend/index.js`). Until
- * this module existed nothing observed the filesystem that file lives on, so a
- * slow fill-up — unbounded local log files, a retained dump, an oversized
- * upload left behind — would only announce itself as a write failure with no
- * advance warning.
+ * The database is the asset store. This utility monitors the backend
+ * filesystem for local logs, retained dumps, and other disk-backed artifacts.
  *
  * This module is the single source of truth for "how full is the volume?".
  * The health endpoint, the `check-disk-usage` CLI and the Prometheus gauge all
@@ -26,8 +22,6 @@
 
 import { statfsSync } from 'node:fs';
 import { statfs as statfsAsync } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-
 /** Percentage of the volume used at which an operator should start looking. */
 export const DEFAULT_WARN_PERCENT = 80;
 
@@ -44,19 +38,14 @@ export const STATUS_CRITICAL = 'critical';
 export const STATUS_UNKNOWN = 'unknown';
 
 /**
- * Resolve the directory that holds `DATA_FILE`.
- *
- * The backend persists `data.json` next to `backend/index.js`, so the volume at
- * risk is the one holding that file's directory. Every caller goes through this
- * helper so the health endpoint, the Prometheus gauge and the CLI cannot end up
- * measuring three different mounts.
+ * Resolve the backend directory whose filesystem should be monitored by default.
  *
  * @param {string} backendRoot absolute path to the backend package root
  * @param {Record<string, string|undefined>} [env]
  * @returns {string}
  */
-export function resolveDataDirectory(backendRoot, env = process.env) {
-  return dirname(join(backendRoot, env.DATA_FILE || 'data.json'));
+export function resolveBackendStorageDirectory(backendRoot) {
+  return backendRoot;
 }
 
 /**
@@ -137,7 +126,7 @@ export function formatBytes(bytes) {
  * Turn raw `statfs` numbers into the shared snapshot shape.
  *
  * `statfs` reports the filesystem, not the directory, which is exactly what we
- * want: the volume that `data.json` is written to. `bavail` (available to an
+ * want: the volume used by the backend. `bavail` (available to an
  * unprivileged process) is reported separately from `bfree` (free including the
  * reserved blocks) because a backend running as a non-root user is bounded by
  * the former.

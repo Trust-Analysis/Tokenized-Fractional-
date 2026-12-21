@@ -50,8 +50,6 @@ export const LOG_LEVEL = process.env.LOG_LEVEL || (NODE_ENV === 'test' ? 'silent
 
 export const ADMIN_API_KEY = process.env.ADMIN_API_KEY || 'dev-key-change-in-production';
 
-export const DATA_FILE = process.env.DATA_FILE || 'data.json';
-
 export const WEBHOOK_DATA_FILE = process.env.WEBHOOK_DATA_FILE || 'webhooks.json';
 
 export const SENTRY_DSN = process.env.SENTRY_DSN || null;

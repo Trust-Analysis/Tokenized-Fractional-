@@ -46,7 +46,7 @@ graph TB
 
     subgraph OffChain["Off-Chain"]
         BACKEND["Express.js Backend API<br/>(asset metadata)"]
-        DATA[(data.json)]
+        DATA[(PostgreSQL)]
     end
 
     subgraph Stellar["Stellar Network"]
@@ -56,7 +56,7 @@ graph TB
     end
 
     FRONTEND -->|"1. Fetch asset metadata<br/>GET /api/rwa"| BACKEND
-    BACKEND -->|"Read/Write"| DATA
+    BACKEND -->|"Read/Write via asset repository"| DATA
 
     FRONTEND -->|"2. Simulate transaction<br/>get_shares / buy_shares"| RPC
     RPC -->|"3. Invoke contract"| CONTRACT
@@ -126,6 +126,7 @@ graph TB
 - [Architecture Overview & Diagrams](docs/architecture.md)
 - [Infrastructure Inventory & IaC Boundary](docs/infrastructure.md) — What is managed by `render.yaml` / Terraform, what is still provisioned by hand, and how to apply the database
 - [Architecture Decision Records (ADRs)](docs/adr/README.md) — Technical decisions and rationale
+- [ADR-0008: PostgreSQL asset source of truth](docs/adr/0008-postgresql-asset-source-of-truth.md) — database authority and legacy JSON import plan
 - [ADR-0001: Consolidate income distribution](docs/adr/0001-consolidate-income-distribution.md) — Why the dividend path was removed in favour of the accumulator-based distribution path
 - [Security Policy & Audit Status](SECURITY.md) — Vulnerability reporting, current smart-contract audit status, mainnet risk disclaimer, and re-audit policy
 - [Asset Admission and Trust Review](docs/asset-admission-and-trust.md) — Issuer and asset checks, approval gates, user disclosures, and ongoing review expectations
@@ -192,6 +193,19 @@ docker build -t rwa-backend ./backend
 # Run the container (copy backend/.env.example to backend/.env first)
 docker run -p 3001:3001 --env-file ./backend/.env rwa-backend
 ```
+
+PostgreSQL is the production asset store. After deploying migrations, legacy
+`data.json` files can be previewed and imported once from the backend directory:
+
+```bash
+cd backend
+npm run migrate
+npm run assets:import -- --file ./data.json
+npm run assets:import -- --file ./data.json --apply
+```
+
+The importer is preview-only unless `--apply` is passed; take backups and check
+the reported asset count before retiring the legacy file.
 
 ### Full Stack (Backend + Frontend + Database + Redis)
 
@@ -308,7 +322,7 @@ PORT=3001
 CORS_ORIGINS=http://localhost:5173
 ADMIN_API_KEY=<generate-a-strong-random-key>
 JWT_SECRET=<generate-with-openssl-rand-hex-32>
-DATA_FILE=data.json
+DATABASE_URL=postgresql://user:password@localhost:5432/rwa_marketplace
 # Optional CDN for relative image/document metadata URLs
 # CDN_URL=https://cdn.example.com
 # ASSET_CDN_URL=https://assets-cdn.example.com
@@ -331,7 +345,7 @@ production environment. Secret values are redacted from the error output.
 | `JWT_AUDIENCE` | | claim-safe string | Default `rwa-users`. Access-token audience. |
 | `JWT_ISSUER_PREVIOUS` | | claim-safe string when set | Required with `JWT_SECRET_PREVIOUS` so Kong can keep a distinct credential during rotation. |
 | `CORS_ORIGINS` | ✅ | comma-separated; each entry a valid `http(s)` origin or `*` | No default fallback. |
-| `DATA_FILE` | ✅ | relative path ending in `.json`, no `..` | Asset store. `data.json` in production. |
+| `DATABASE_URL` | ✅ in production | PostgreSQL URL (`postgres://` or `postgresql://`) | Authoritative store for assets and application records. Development/test use SQLite when unset. |
 | `PORT` | | integer `1–65535` | Default `3001`. |
 | `NODE_ENV` | | `development` \| `test` \| `production` \| `staging` | Default `development`. |
 | `LOG_LEVEL` | | `trace` \| `debug` \| `info` \| `warn` \| `error` \| `fatal` \| `silent` | Default `info`. |

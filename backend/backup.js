@@ -3,7 +3,7 @@
  *
  * Produces verifiable, rotated snapshots of every persistent data source the
  * backend owns:
- *   - JSON data files (data.json, webhooks.json)
+ *   - The webhook JSON file
  *   - The SQL database — SQLite in dev/test, PostgreSQL (via pg_dump) in prod
  *
  * Each backup is a directory `backups/backup-<timestamp>/` containing one
@@ -71,7 +71,7 @@ export function loadBackupConfig(env = process.env) {
   const dataFiles = (
     env.BACKUP_DATA_FILES
       ? env.BACKUP_DATA_FILES.split(',').map((s) => s.trim()).filter(Boolean)
-      : [env.DATA_FILE || 'data.json', env.WEBHOOK_DATA_FILE || 'webhooks.json']
+      : [env.WEBHOOK_DATA_FILE || 'webhooks.json']
   ).map((f) => (isAbsolute(f) ? f : join(backendDir, f)));
 
   return {

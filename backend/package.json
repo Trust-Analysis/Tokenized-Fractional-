@@ -18,6 +18,7 @@
     "migrate:rollback": "knex migrate:rollback",
     "migrate:make": "knex migrate:make",
     "migrate:status": "knex migrate:list",
+    "assets:import": "node scripts/import-assets.js",
     "lint": "eslint . --ext .js --rulesdir eslint-rules",
     "lint:ci": "eslint . --ext .js --rulesdir eslint-rules --max-warnings=0",
     "lint:fix": "eslint . --ext .js --rulesdir eslint-rules --fix",

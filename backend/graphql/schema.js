@@ -1,23 +1,5 @@
 // GraphQL schema for RWA Marketplace assets
-import { readFileSync, existsSync } from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
-
-const __dirname = dirname(fileURLToPath(import.meta.url));
-
-function getDataFile() {
-  return join(__dirname, '..', process.env.DATA_FILE || 'data.json');
-}
-
-function loadData() {
-  const file = getDataFile();
-  if (!existsSync(file)) return {};
-  try {
-    return JSON.parse(readFileSync(file, 'utf-8'));
-  } catch {
-    return {};
-  }
-}
+import { loadData } from '../src/services/dataService.js';
 
 export const typeDefs = `#graphql
   """A document attached to an asset"""
@@ -148,15 +130,15 @@ function decodeCursor(cursor) {
 
 export const resolvers = {
   Query: {
-    asset: (_, { contractId }) => {
-      const data = loadData();
+    asset: async (_, { contractId }) => {
+      const data = await loadData();
       const asset = data[contractId];
       if (!asset) return null;
       return { contractId, ...asset };
     },
 
-    assets: (_, { filter = {} }) => {
-      const data = loadData();
+    assets: async (_, { filter = {} }) => {
+      const data = await loadData();
       let list = Object.entries(data).map(([contractId, meta]) => ({ contractId, ...meta }));
       const { assetType, search, first, after, page, limit } = filter;
 
@@ -224,11 +206,11 @@ export const resolvers = {
       };
     },
 
-    getOrderHistory: (_, { assetId, limit = 20, cursor }) => {
+    getOrderHistory: async (_, { assetId, limit = 20, cursor }) => {
       const pageSize = Math.min(100, Math.max(1, limit || 20));
       const startIndex = decodeCursor(cursor);
 
-      const data = loadData();
+      const data = await loadData();
       let orders = [];
 
       if (Array.isArray(data.orders)) {

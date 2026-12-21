@@ -10,9 +10,16 @@ import multer from 'multer';
 import { adminAuth } from '../middleware/auth.js';
 import { writeLimiter } from '../middleware/rateLimiter.js';
 import {
-  loadData, saveData,
+  loadData,
   buildSearchIndex, scoreSearch, syncSearchIndex,
 } from '../services/dataService.js';
+import {
+  createAsset,
+  deleteAsset,
+  getAsset,
+  patchAsset,
+  saveAsset,
+} from '../repositories/assetRepository.js';
 import { fireWebhooks } from '../services/webhookService.js';
 import { encodeCsvField } from '../utils/outputEncoding.js';
 import { cacheGet, cacheSet, cacheDel } from '../../cache.js';
@@ -51,6 +58,11 @@ const upload = multer({
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function cacheKey(contractId) { return `rwa:${contractId}`; }
 function isApproved(asset) { return !asset.status || asset.status === ASSET_STATUS.APPROVED; }
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve()
+    .then(() => handler(req, res, next))
+    .catch(next);
+}
 export const v1 = Router();
 
 // ── Static news data ──────────────────────────────────────────────────────────
@@ -96,7 +108,7 @@ const NEWS_STORAGE = [
  *       401:
  *         description: Unauthorized
  */
-v1.get('/rwa/export', adminAuth, (req, res) => {
+v1.get('/rwa/export', adminAuth, asyncRoute(async (req, res) => {
   const { format = 'json', from, to } = req.query;
 
   if (!['json', 'csv'].includes(format)) {
@@ -109,7 +121,7 @@ v1.get('/rwa/export', adminAuth, (req, res) => {
   if (from && isNaN(fromDate)) return res.status(400).json({ error: 'Invalid "from" date' });
   if (to   && isNaN(toDate))   return res.status(400).json({ error: 'Invalid "to" date' });
 
-  const data = loadData();
+  const data = await loadData();
   let assets = Object.entries(data).map(([contractId, meta]) => ({ contractId, ...meta }));
 
   if (fromDate) assets = assets.filter(a => new Date(a.updatedAt || a.createdAt) >= fromDate);
@@ -129,7 +141,7 @@ v1.get('/rwa/export', adminAuth, (req, res) => {
 
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.json(assets);
-});
+}));
 
 // ── GET /rwa ──────────────────────────────────────────────────────────────────
 /**
@@ -175,8 +187,8 @@ v1.get('/rwa/export', adminAuth, (req, res) => {
  *           application/json:
  *             schema: { $ref: '#/components/schemas/Error' }
  */
-v1.get('/rwa', (req, res) => {
-  const data = loadData();
+v1.get('/rwa', asyncRoute(async (req, res) => {
+  const data = await loadData();
   let assets = Object.entries(data)
     .filter(([, meta]) => isApproved(meta))
     .map(([contractId, meta]) => ({ contractId, ...meta }));
@@ -214,7 +226,7 @@ v1.get('/rwa', (req, res) => {
 
   res.json({ data: assets, pagination: { total, page: pageNum, limit: pageSize, totalPages } });
   cacheSet('rwa:all', { data: assets, pagination: { total, page: pageNum, limit: pageSize, totalPages } }).catch(onBackgroundError('cache.set', { log: req.log ?? logger, context: { key: 'rwa:all' } }));
-});
+}));
 
 // ── GET /rwa/search ───────────────────────────────────────────────────────────
 /**
@@ -247,13 +259,13 @@ v1.get('/rwa', (req, res) => {
  *           application/json:
  *             schema: { $ref: '#/components/schemas/Error' }
  */
-v1.get('/rwa/search', (req, res) => {
+v1.get('/rwa/search', asyncRoute(async (req, res) => {
   const { q, assetType, location, page, limit } = req.query;
   if (!q || !String(q).trim()) {
     return res.status(400).json({ error: 'Missing required query parameter: q' });
   }
 
-  const data = loadData();
+  const data = await loadData();
   const approvedData = Object.fromEntries(
     Object.entries(data).filter(([, m]) => isApproved(m))
   );
@@ -294,7 +306,7 @@ v1.get('/rwa/search', (req, res) => {
   }));
 
   res.json({ data: results, pagination: { total, page: pageNum, limit: pageSize, totalPages }, facets });
-});
+}));
 
 // ── GET /rwa/pending ──────────────────────────────────────────────────────────
 /**
@@ -316,13 +328,13 @@ v1.get('/rwa/search', (req, res) => {
  *       401:
  *         description: Unauthorized
  */
-v1.get('/rwa/pending', adminAuth, (req, res) => {
-  const data = loadData();
+v1.get('/rwa/pending', adminAuth, asyncRoute(async (req, res) => {
+  const data = await loadData();
   const pending = Object.entries(data)
     .filter(([, meta]) => meta.status === ASSET_STATUS.PENDING)
     .map(([contractId, meta]) => ({ contractId, ...meta }));
   res.json(pending);
-});
+}));
 
 // ── GET /rwa/:contractId ──────────────────────────────────────────────────────
 /**
@@ -350,14 +362,13 @@ v1.get('/rwa/pending', adminAuth, (req, res) => {
  *           application/json:
  *             schema: { $ref: '#/components/schemas/Error' }
  */
-v1.get('/rwa/:contractId', async (req, res) => {
+v1.get('/rwa/:contractId', asyncRoute(async (req, res) => {
   const { contractId } = req.params;
 
   const cached = await cacheGet(cacheKey(contractId));
   if (cached) return res.json(cached);
 
-  const data  = loadData();
-  const asset = data[contractId];
+  const asset = await getAsset(contractId);
   if (!asset || !isApproved(asset)) {
     return res.status(404).json({ error: 'Asset metadata not found' });
   }
@@ -365,7 +376,7 @@ v1.get('/rwa/:contractId', async (req, res) => {
   const result = { contractId, ...asset };
   cacheSet(cacheKey(contractId), result).catch(onBackgroundError('cache.set', { log: req.log ?? logger, context: { contractId } }));
   res.json(result);
-});
+}));
 
 // ── POST /rwa ─────────────────────────────────────────────────────────────────
 /**
@@ -404,7 +415,7 @@ v1.get('/rwa/:contractId', async (req, res) => {
  *           application/json:
  *             schema: { $ref: '#/components/schemas/Error' }
  */
-v1.post('/rwa', adminAuth, writeLimiter, async (req, res) => {
+v1.post('/rwa', adminAuth, writeLimiter, asyncRoute(async (req, res) => {
   const { contractId, ...metadata } = req.body;
 
   if (!isValidContractId(contractId)) {
@@ -414,11 +425,11 @@ v1.post('/rwa', adminAuth, writeLimiter, async (req, res) => {
   const validationError = validateRwaBody(metadata);
   if (validationError) return res.status(400).json({ error: validationError });
 
-  const data = loadData();
+  const existing = await getAsset(contractId);
 
   // Issue #706: POST is create-only — reject a colliding contractId instead of
   // silently overwriting the existing asset's metadata.
-  if (data[contractId]) {
+  if (existing) {
     return res.status(409).json({
       error: `Asset with contract ID ${contractId} already exists. Use PATCH /api/v1/rwa/${contractId} to update it.`,
       code: 'ASSET_ALREADY_EXISTS',
@@ -426,7 +437,7 @@ v1.post('/rwa', adminAuth, writeLimiter, async (req, res) => {
   }
 
   const now  = new Date().toISOString();
-  data[contractId] = {
+  const asset = {
     id:             metadata.id || contractId,
     title:          metadata.title,
     location:       metadata.location,
@@ -446,33 +457,39 @@ v1.post('/rwa', adminAuth, writeLimiter, async (req, res) => {
   if (metadata.tokenize === true || metadata.pinToIPFS === true) {
     try {
       const ipfsResult = await pinAssetMetadataToIPFS({
-        metadata: { contractId, ...data[contractId] },
+        metadata: { contractId, ...asset },
       });
-      data[contractId].metadataCid = ipfsResult.metadataCid;
-      data[contractId].metadataUri = ipfsResult.metadataUri;
-      if (ipfsResult.imageUrl) data[contractId].imageUrl = ipfsResult.imageUrl;
+      asset.metadataCid = ipfsResult.metadataCid;
+      asset.metadataUri = ipfsResult.metadataUri;
+      if (ipfsResult.imageUrl) asset.imageUrl = ipfsResult.imageUrl;
 
       const onChainResult = await storeMetadataCidOnContract({
         contractId,
         cid: ipfsResult.metadataCid,
         uri: ipfsResult.metadataUri,
       });
-      data[contractId].onChainSynced = onChainResult.onChain === true;
-      if (onChainResult.warning) data[contractId].onChainSyncWarning = onChainResult.warning;
+      asset.onChainSynced = onChainResult.onChain === true;
+      if (onChainResult.warning) asset.onChainSyncWarning = onChainResult.warning;
     } catch (err) {
       req.log?.warn?.({ err, contractId }, 'IPFS pinning or Soroban metadata write during asset creation failed');
     }
   }
 
-  saveData(data);
+  const created = await createAsset(contractId, asset);
+  if (!created) {
+    return res.status(409).json({
+      error: `Asset with contract ID ${contractId} already exists. Use PATCH /api/v1/rwa/${contractId} to update it.`,
+      code: 'ASSET_ALREADY_EXISTS',
+    });
+  }
 
   cacheDel('rwa:all').catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { key: 'rwa:all' } }));
-  syncSearchIndex();
-  fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.CREATED } }));
+  await syncSearchIndex();
+  fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...asset }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.CREATED } }));
 
   req.log?.info({ contractId }, 'Asset created/updated');
-  res.status(201).json({ contractId, ...data[contractId] });
-});
+  res.status(201).json({ contractId, ...asset });
+}));
 
 // ── POST /rwa/tokenize ────────────────────────────────────────────────────────
 /**
@@ -487,7 +504,7 @@ v1.post('/rwa', adminAuth, writeLimiter, async (req, res) => {
 v1.post('/rwa/tokenize', adminAuth, writeLimiter, upload.fields([
   { name: 'image', maxCount: 1 },
   { name: 'appraisals', maxCount: 10 },
-]), async (req, res) => {
+]), asyncRoute(async (req, res) => {
   const { contractId, ...metadata } = req.body;
 
   if (!isValidContractId(contractId)) {
@@ -524,9 +541,8 @@ v1.post('/rwa/tokenize', adminAuth, writeLimiter, upload.fields([
     });
 
     // 3. Save asset data with IPFS CIDs and on-chain status
-    const data = loadData();
     const now = new Date().toISOString();
-    data[contractId] = {
+    const asset = {
       id: metadata.id || contractId,
       title: metadata.title,
       location: metadata.location,
@@ -545,11 +561,11 @@ v1.post('/rwa/tokenize', adminAuth, writeLimiter, upload.fields([
       createdAt: metadata.createdAt || now,
       updatedAt: now,
     };
-    saveData(data);
+    await saveAsset(contractId, asset);
 
     cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
-    syncSearchIndex();
-    fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.CREATED } }));
+    await syncSearchIndex();
+    fireWebhooks(WEBHOOK_EVENTS.CREATED, { contractId, ...asset }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.CREATED } }));
 
     req.log?.info({ contractId, metadataCid: ipfsResult.metadataCid }, 'Asset tokenized with IPFS & Soroban');
     res.status(201).json({
@@ -557,19 +573,18 @@ v1.post('/rwa/tokenize', adminAuth, writeLimiter, upload.fields([
       metadataCid: ipfsResult.metadataCid,
       metadataUri: ipfsResult.metadataUri,
       onChainResult,
-      ...data[contractId],
+      ...asset,
     });
   } catch (err) {
     req.log?.error({ err, contractId }, 'Tokenization failed');
     res.status(502).json({ error: `Tokenization failed: ${err.message}` });
   }
-});
+}));
 
 // ── GET /rwa/:contractId/ipfs-metadata ────────────────────────────────────────
-v1.get('/rwa/:contractId/ipfs-metadata', async (req, res) => {
+v1.get('/rwa/:contractId/ipfs-metadata', asyncRoute(async (req, res) => {
   const { contractId } = req.params;
-  const data = loadData();
-  const asset = data[contractId];
+  const asset = await getAsset(contractId);
   if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
   if (!asset.metadataCid) return res.status(404).json({ error: 'Asset has not been tokenized on IPFS yet' });
 
@@ -588,7 +603,7 @@ v1.get('/rwa/:contractId/ipfs-metadata', async (req, res) => {
   }
 
   res.redirect(302, url);
-});
+}));
 
 // ── DELETE /rwa/:contractId ───────────────────────────────────────────────────
 /**
@@ -625,12 +640,12 @@ v1.get('/rwa/:contractId/ipfs-metadata', async (req, res) => {
  *           application/json:
  *             schema: { $ref: '#/components/schemas/Error' }
  */
-v1.delete('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
+v1.delete('/rwa/:contractId', adminAuth, writeLimiter, asyncRoute(async (req, res) => {
   const { contractId } = req.params;
-  const data = loadData();
-  if (!data[contractId]) return res.status(404).json({ error: 'Asset metadata not found' });
+  const asset = await getAsset(contractId);
+  if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
 
-  const deleted = { contractId, ...data[contractId] };
+  const deleted = { contractId, ...asset };
 
   if (Array.isArray(deleted.documents) && deleted.documents.length > 0) {
     Promise.allSettled(
@@ -644,16 +659,15 @@ v1.delete('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
     });
   }
 
-  delete data[contractId];
-  saveData(data);
+  await deleteAsset(contractId);
 
   cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
-  syncSearchIndex();
+  await syncSearchIndex();
   fireWebhooks(WEBHOOK_EVENTS.DELETED, deleted).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.DELETED } }));
 
   req.log?.info({ contractId }, 'Asset deleted');
   res.json({ message: 'Asset metadata deleted', contractId });
-});
+}));
 
 // ── PATCH /rwa/:contractId ────────────────────────────────────────────────────
 /**
@@ -685,7 +699,7 @@ v1.delete('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
  *       404:
  *         description: Asset not found
  */
-v1.patch('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
+v1.patch('/rwa/:contractId', adminAuth, writeLimiter, asyncRoute(async (req, res) => {
   const { contractId } = req.params;
   const patch = req.body;
 
@@ -693,40 +707,42 @@ v1.patch('/rwa/:contractId', adminAuth, writeLimiter, async (req, res) => {
     return res.status(400).json({ error: 'Request body must contain at least one field to update' });
   }
 
-  const data = loadData();
-  if (!data[contractId]) return res.status(404).json({ error: 'Asset metadata not found' });
+  let asset = await getAsset(contractId);
+  if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
 
   const validationError = validateRwaBody(patch, { partial: true });
   if (validationError) return res.status(400).json({ error: validationError });
 
   const allowedFields = ['title', 'location', 'description', 'assetType', 'imageUrl', 'totalValuation', 'documents'];
-  allowedFields.forEach(field => {
-    if (field in patch && patch[field] !== undefined) {
-      data[contractId][field] = patch[field];
-    }
-  });
-
-  data[contractId].updatedAt = new Date().toISOString();
-  saveData(data);
+  const changes = Object.fromEntries(
+    allowedFields
+      .filter(field => field in patch && patch[field] !== undefined)
+      .map(field => [field, patch[field]]),
+  );
+  changes.updatedAt = new Date().toISOString();
+  const updated = await patchAsset(contractId, changes);
+  if (!updated) return res.status(404).json({ error: 'Asset metadata not found' });
+  asset = await getAsset(contractId);
+  if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
 
   cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
-  syncSearchIndex();
-  fireWebhooks(WEBHOOK_EVENTS.UPDATED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.UPDATED } }));
+  await syncSearchIndex();
+  fireWebhooks(WEBHOOK_EVENTS.UPDATED, { contractId, ...asset }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.UPDATED } }));
 
   req.log?.info({ contractId, fields: Object.keys(patch) }, 'Asset partially updated');
-  res.json({ contractId, ...data[contractId] });
-});
+  res.json({ contractId, ...asset });
+}));
 
 // ── POST /rwa/:contractId/documents ──────────────────────────────────────────
-v1.post('/rwa/:contractId/documents', adminAuth, writeLimiter, upload.single('document'), async (req, res) => {
+v1.post('/rwa/:contractId/documents', adminAuth, writeLimiter, upload.single('document'), asyncRoute(async (req, res) => {
   const { contractId } = req.params;
 
   if (!req.file) {
     return res.status(400).json({ error: 'No file uploaded. Send a multipart/form-data request with field name "document".' });
   }
 
-  const data = loadData();
-  if (!data[contractId]) {
+  const asset = await getAsset(contractId);
+  if (!asset) {
     return res.status(404).json({ error: 'Asset metadata not found' });
   }
 
@@ -734,7 +750,7 @@ v1.post('/rwa/:contractId/documents', adminAuth, writeLimiter, upload.single('do
     const { cid, url, name } = await uploadToIPFS(
       req.file.buffer,
       req.file.originalname,
-      data[contractId].title || contractId
+      asset.title || contractId
     );
 
     const docEntry = {
@@ -746,25 +762,24 @@ v1.post('/rwa/:contractId/documents', adminAuth, writeLimiter, upload.single('do
       uploadedAt: new Date().toISOString(),
     };
 
-    if (!Array.isArray(data[contractId].documents)) data[contractId].documents = [];
-    data[contractId].documents.push(docEntry);
-    data[contractId].updatedAt = new Date().toISOString();
-    saveData(data);
+    if (!Array.isArray(asset.documents)) asset.documents = [];
+    asset.documents.push(docEntry);
+    asset.updatedAt = new Date().toISOString();
+    await saveAsset(contractId, asset);
 
     cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
     req.log?.info({ contractId, cid }, 'Document uploaded to IPFS');
-    res.json({ contractId, document: docEntry, documents: data[contractId].documents });
+    res.json({ contractId, document: docEntry, documents: asset.documents });
   } catch (err) {
     req.log?.error({ err, contractId }, 'IPFS upload failed');
     res.status(502).json({ error: `IPFS upload failed: ${err.message}` });
   }
-});
+}));
 
 // ── GET /rwa/:contractId/documents/:cid ──────────────────────────────────────
-v1.get('/rwa/:contractId/documents/:cid', async (req, res) => {
+v1.get('/rwa/:contractId/documents/:cid', asyncRoute(async (req, res) => {
   const { contractId, cid } = req.params;
-  const data  = loadData();
-  const asset = data[contractId];
+  const asset = await getAsset(contractId);
   if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
 
   const doc = asset.documents?.find(d => d.cid === cid);
@@ -773,43 +788,43 @@ v1.get('/rwa/:contractId/documents/:cid', async (req, res) => {
   const url = getIPFSFileUrl(cid);
   req.log?.info({ contractId, cid, url }, 'Redirecting to IPFS document');
   res.redirect(302, url);
-});
+}));
 
 // ── POST /rwa/:contractId/approve ─────────────────────────────────────────────
-v1.post('/rwa/:contractId/approve', adminAuth, writeLimiter, async (req, res) => {
+v1.post('/rwa/:contractId/approve', adminAuth, writeLimiter, asyncRoute(async (req, res) => {
   const { contractId } = req.params;
-  const data = loadData();
-  if (!data[contractId]) return res.status(404).json({ error: 'Asset metadata not found' });
+  const asset = await getAsset(contractId);
+  if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
 
-  data[contractId].status     = ASSET_STATUS.APPROVED;
-  data[contractId].reviewedAt = new Date().toISOString();
-  data[contractId].reviewedBy = req.headers['x-reviewer'] || 'admin';
-  data[contractId].updatedAt  = new Date().toISOString();
-  saveData(data);
+  asset.status     = ASSET_STATUS.APPROVED;
+  asset.reviewedAt = new Date().toISOString();
+  asset.reviewedBy = req.headers['x-reviewer'] || 'admin';
+  asset.updatedAt  = new Date().toISOString();
+  await saveAsset(contractId, asset);
 
   cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
-  fireWebhooks(WEBHOOK_EVENTS.APPROVED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.APPROVED } }));
+  fireWebhooks(WEBHOOK_EVENTS.APPROVED, { contractId, ...asset }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.APPROVED } }));
   req.log?.info({ contractId }, 'Asset approved');
-  res.json({ contractId, ...data[contractId] });
-});
+  res.json({ contractId, ...asset });
+}));
 
 // ── POST /rwa/:contractId/reject ──────────────────────────────────────────────
-v1.post('/rwa/:contractId/reject', adminAuth, writeLimiter, async (req, res) => {
+v1.post('/rwa/:contractId/reject', adminAuth, writeLimiter, asyncRoute(async (req, res) => {
   const { contractId } = req.params;
-  const data = loadData();
-  if (!data[contractId]) return res.status(404).json({ error: 'Asset metadata not found' });
+  const asset = await getAsset(contractId);
+  if (!asset) return res.status(404).json({ error: 'Asset metadata not found' });
 
-  data[contractId].status     = ASSET_STATUS.REJECTED;
-  data[contractId].reviewedAt = new Date().toISOString();
-  data[contractId].reviewedBy = req.headers['x-reviewer'] || 'admin';
-  data[contractId].updatedAt  = new Date().toISOString();
-  saveData(data);
+  asset.status     = ASSET_STATUS.REJECTED;
+  asset.reviewedAt = new Date().toISOString();
+  asset.reviewedBy = req.headers['x-reviewer'] || 'admin';
+  asset.updatedAt  = new Date().toISOString();
+  await saveAsset(contractId, asset);
 
   cacheDel('rwa:all', cacheKey(contractId)).catch(onBackgroundError('cache.invalidate', { log: req.log ?? logger, context: { contractId } }));
-  fireWebhooks(WEBHOOK_EVENTS.REJECTED, { contractId, ...data[contractId] }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.REJECTED } }));
+  fireWebhooks(WEBHOOK_EVENTS.REJECTED, { contractId, ...asset }).catch(onBackgroundError('webhook.dispatch', { log: req.log ?? logger, context: { contractId, event: WEBHOOK_EVENTS.REJECTED } }));
   req.log?.info({ contractId }, 'Asset rejected');
-  res.json({ contractId, ...data[contractId] });
-});
+  res.json({ contractId, ...asset });
+}));
 
 // ── GET /news ─────────────────────────────────────────────────────────────────
 /**

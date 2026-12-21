@@ -298,9 +298,9 @@ export function createResolvers(dataLayer) {
       /**
        * Get all assets with optional filtering and pagination
        */
-      assets: (_parent, args) => {
+      assets: async (_parent, args) => {
         const { filter, limit = 50, offset = 0 } = args;
-        const allAssets = Object.entries(dataLayer.loadData()).map(([contractId, data]) => ({
+        const allAssets = Object.entries(await dataLayer.loadData()).map(([contractId, data]) => ({
           contractId,
           ...data,
           isPaused: data.paused || false,
@@ -337,15 +337,15 @@ export function createResolvers(dataLayer) {
       /**
        * Get total count of assets
        */
-      assetsCount: () => {
-        return Object.keys(dataLayer.loadData()).length;
+      assetsCount: async () => {
+        return Object.keys(await dataLayer.loadData()).length;
       },
 
       /**
        * Get single asset by contract ID
        */
-      asset: (_parent, args) => {
-        const data = dataLayer.loadData();
+      asset: async (_parent, args) => {
+        const data = await dataLayer.loadData();
         const asset = data[args.contractId];
         if (!asset) return null;
 
@@ -361,9 +361,9 @@ export function createResolvers(dataLayer) {
       /**
        * Full-text search across assets
        */
-      searchAssets: (_parent, args) => {
+      searchAssets: async (_parent, args) => {
         const { query, limit = 20 } = args;
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         
         // Use the built-in search scoring
         const scored = dataLayer.scoreSearch(query, data);
@@ -383,11 +383,11 @@ export function createResolvers(dataLayer) {
       /**
        * Get pending (unpublished) assets
        */
-      pendingAssets: (_parent, _args, context) => {
+      pendingAssets: async (_parent, _args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can view pending assets');
         }
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         return Object.entries(data)
           .filter(([, asset]) => asset.pending === true)
           .map(([contractId, asset]) => ({
@@ -402,8 +402,8 @@ export function createResolvers(dataLayer) {
       /**
        * Get marketplace statistics
        */
-      statistics: () => {
-        const data = dataLayer.loadData();
+      statistics: async () => {
+        const data = await dataLayer.loadData();
         const assets = Object.values(data);
         const pendingCount = assets.filter(a => a.pending === true).length;
         const totalShares = assets.reduce((sum, a) => sum + (a.availableShares || 0), 0);
@@ -424,7 +424,7 @@ export function createResolvers(dataLayer) {
       /**
        * Create new asset
        */
-      createAsset: (_parent, args, context) => {
+      createAsset: async (_parent, args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can create assets');
         }
@@ -448,10 +448,10 @@ export function createResolvers(dataLayer) {
           contractVerified: false,
         };
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         data[contractId] = newAsset;
-        dataLayer.saveData(data);
-        dataLayer.syncSearchIndex();
+        await dataLayer.saveData(data);
+        await dataLayer.syncSearchIndex();
 
         return {
           contractId,
@@ -463,7 +463,7 @@ export function createResolvers(dataLayer) {
       /**
        * Update existing asset
        */
-      updateAsset: (_parent, args, context) => {
+      updateAsset: async (_parent, args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can update assets');
         }
@@ -473,7 +473,7 @@ export function createResolvers(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const existing = data[contractId];
         if (!existing) throw new Error('Asset not found');
 
@@ -488,8 +488,8 @@ export function createResolvers(dataLayer) {
         };
 
         data[contractId] = updated;
-        dataLayer.saveData(data);
-        dataLayer.syncSearchIndex();
+        await dataLayer.saveData(data);
+        await dataLayer.syncSearchIndex();
 
         return {
           contractId,
@@ -501,7 +501,7 @@ export function createResolvers(dataLayer) {
       /**
        * Delete asset
        */
-      deleteAsset: (_parent, args, context) => {
+      deleteAsset: async (_parent, args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can delete assets');
         }
@@ -511,12 +511,12 @@ export function createResolvers(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         if (!data[contractId]) throw new Error('Asset not found');
 
         delete data[contractId];
-        dataLayer.saveData(data);
-        dataLayer.syncSearchIndex();
+        await dataLayer.saveData(data);
+        await dataLayer.syncSearchIndex();
 
         return true;
       },
@@ -524,7 +524,7 @@ export function createResolvers(dataLayer) {
       /**
        * Approve pending asset for publication
        */
-      approveAsset: (_parent, args, context) => {
+      approveAsset: async (_parent, args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can approve assets');
         }
@@ -534,14 +534,14 @@ export function createResolvers(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const asset = data[contractId];
         if (!asset) throw new Error('Asset not found');
 
         asset.pending = false;
         asset.updatedAt = new Date().toISOString();
         data[contractId] = asset;
-        dataLayer.saveData(data);
+        await dataLayer.saveData(data);
 
         return {
           contractId,
@@ -553,7 +553,7 @@ export function createResolvers(dataLayer) {
       /**
        * Pause asset trading
        */
-      pauseAsset: (_parent, args, context) => {
+      pauseAsset: async (_parent, args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can pause assets');
         }
@@ -563,14 +563,14 @@ export function createResolvers(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const asset = data[contractId];
         if (!asset) throw new Error('Asset not found');
 
         asset.paused = true;
         asset.updatedAt = new Date().toISOString();
         data[contractId] = asset;
-        dataLayer.saveData(data);
+        await dataLayer.saveData(data);
 
         return {
           contractId,
@@ -582,7 +582,7 @@ export function createResolvers(dataLayer) {
       /**
        * Unpause asset trading
        */
-      unpauseAsset: (_parent, args, context) => {
+      unpauseAsset: async (_parent, args, context) => {
         if (!context.isAdmin) {
           throw new Error('Unauthorized: Only admins can unpause assets');
         }
@@ -592,14 +592,14 @@ export function createResolvers(dataLayer) {
           throw new Error('Invalid contract ID');
         }
 
-        const data = dataLayer.loadData();
+        const data = await dataLayer.loadData();
         const asset = data[contractId];
         if (!asset) throw new Error('Asset not found');
 
         asset.paused = false;
         asset.updatedAt = new Date().toISOString();
         data[contractId] = asset;
-        dataLayer.saveData(data);
+        await dataLayer.saveData(data);
 
         return {
           contractId,

@@ -11,7 +11,6 @@ const VALID_ENV = {
   ADMIN_API_KEY: 'a-sufficiently-long-admin-key',
   JWT_SECRET: 'a-sufficiently-long-jwt-signing-secret-value',
   CORS_ORIGINS: 'http://localhost:5173,http://localhost:4173',
-  DATA_FILE: 'data.json',
 };
 
 describe('collectEnvErrors', () => {
@@ -72,17 +71,6 @@ describe('collectEnvErrors', () => {
     expect(bad.map((e) => e.key)).toContain('CORS_ORIGINS');
   });
 
-  test('requires DATA_FILE and rejects unsafe paths', () => {
-    expect(collectEnvErrors({ ...VALID_ENV, DATA_FILE: undefined }).map((e) => e.key)).toContain(
-      'DATA_FILE',
-    );
-
-    for (const unsafe of ['/etc/passwd', '../secrets.json', 'data.txt']) {
-      const errors = collectEnvErrors({ ...VALID_ENV, DATA_FILE: unsafe });
-      expect(errors.map((e) => e.key)).toContain('DATA_FILE');
-    }
-  });
-
   test('validates PORT range when present', () => {
     expect(collectEnvErrors({ ...VALID_ENV, PORT: 'not-a-port' }).map((e) => e.key)).toContain(
       'PORT',
@@ -103,7 +91,7 @@ describe('collectEnvErrors', () => {
   test('reports every problem at once rather than only the first', () => {
     const errors = collectEnvErrors({ NODE_ENV: 'production' });
     const keys = errors.map((e) => e.key);
-    expect(keys).toEqual(expect.arrayContaining(['ADMIN_API_KEY', 'CORS_ORIGINS', 'DATA_FILE']));
+    expect(keys).toEqual(expect.arrayContaining(['ADMIN_API_KEY', 'CORS_ORIGINS']));
   });
 });
 
@@ -120,6 +108,16 @@ describe('validateEnv', () => {
     );
     expect(errors).toEqual([]);
     expect(exited).toBe(false);
+  });
+
+  test('requires PostgreSQL as the production database', () => {
+    const errors = collectEnvErrors({ ...VALID_ENV, NODE_ENV: 'production' });
+    expect(errors.map((error) => error.key)).toContain('DATABASE_URL');
+    expect(collectEnvErrors({
+      ...VALID_ENV,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://db.example/rwa',
+    })).toEqual([]);
   });
 
   test('exits with the configured code when invalid', () => {
@@ -144,7 +142,11 @@ describe('validateEnv', () => {
   test('does not exit for a valid environment', () => {
     let exited = false;
     validateEnv(
-      { ...VALID_ENV, NODE_ENV: 'production' },
+      {
+        ...VALID_ENV,
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://db.example/rwa',
+      },
       {
         exit: () => {
           exited = true;
@@ -174,7 +176,6 @@ describe('validateEnv', () => {
       NODE_ENV: 'production',
       ADMIN_API_KEY: 'a-sufficiently-long-admin-key',
       CORS_ORIGINS: 'http://localhost:5173',
-      DATA_FILE: 'data.json',
     };
 
     [undefined, 'short-secret'].forEach((jwtSecret) => {

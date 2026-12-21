@@ -20,7 +20,7 @@
  *     of each JSON store next to the original.
  *
  * Stores:
- *   - the asset data file (DATA_FILE) and webhook data file (WEBHOOK_DATA_FILE)
+ *   - the webhook data file (WEBHOOK_DATA_FILE)
  *   - database columns, only when named explicitly:
  *       --table <table>:<col>[,<col>...][:<primaryKey>]   (primary key default: id)
  *
@@ -40,8 +40,8 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 
-import { DATA_FILE, WEBHOOK_DATA_FILE } from '../src/config.js';
-import { loadData, saveData, loadWebhooks, saveWebhooks } from '../src/services/dataService.js';
+import { WEBHOOK_DATA_FILE } from '../src/config.js';
+import { loadWebhooks, saveWebhooks } from '../src/services/dataService.js';
 import { backfillLegacyEscapes, backfillLegacyString } from '../src/utils/outputEncoding.js';
 
 const BACKEND_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -142,7 +142,6 @@ export async function main(argv = process.argv.slice(2)) {
   console.log(`Issue #1256 plain-text backfill (${opts.apply ? 'APPLY' : 'dry run'}), skip keys: ${opts.skipKeys.join(', ')}`);
 
   let total = 0;
-  total += migrateJsonStore({ label: `asset data (${DATA_FILE})`, file: DATA_FILE, load: loadData, save: saveData }, opts);
   total += migrateJsonStore(
     { label: `webhook data (${WEBHOOK_DATA_FILE})`, file: WEBHOOK_DATA_FILE, load: loadWebhooks, save: saveWebhooks },
     opts,
