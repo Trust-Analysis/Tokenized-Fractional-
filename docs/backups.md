@@ -46,8 +46,9 @@ All settings are environment variables (see `backend/.env.example`):
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `BACKUP_DIR` | `backend/backups` | local backup location |
-| `BACKUP_RETENTION_DAYS` | `7` | delete backups older than N days (0 = disabled) |
-| `BACKUP_RETENTION_MAX` | `30` | keep at most N backups (0 = disabled) |
+| `BACKUP_RETENTION_DAYS` | `35` | daily tier: delete backups older than N days (0 = disabled) |
+| `BACKUP_RETENTION_MAX` | `60` | daily tier: keep at most N backups (0 = disabled) |
+| `BACKUP_RETENTION_MONTHLY_DAYS` | `365` | monthly tier: keep the first backup of each month for N days (0 = disabled) |
 | `BACKUP_DATA_FILES` | `data.json,webhooks.json` | extra files to include |
 | `BACKUP_ENABLED` | unset | enable the in-process scheduler |
 | `BACKUP_INTERVAL_HOURS` | `24` | scheduler interval |
@@ -100,10 +101,45 @@ backups are pruned automatically.
 
 ## Retention / rotation
 
-After each successful run, backups that are **older than
-`BACKUP_RETENTION_DAYS`** OR that push the total **above `BACKUP_RETENTION_MAX`**
-(oldest dropped first) are deleted — locally and in S3. The defaults keep one
-week of daily backups, capped at 30. Set a limit to `0` to disable it.
+Retention is tiered so backups cover the same **365-day window** that
+`archiveService` keeps transaction records for (`TRANSACTION_RETENTION_DAYS`,
+default 365). After each successful run, rotation is applied locally and in S3:
+
+| Tier | What is kept | Default |
+| --- | --- | --- |
+| Daily | every backup newer than `BACKUP_RETENTION_DAYS`, at most `BACKUP_RETENTION_MAX` of them (oldest dropped first) | 35 days, max 60 |
+| Monthly | the earliest backup of each UTC calendar month newer than `BACKUP_RETENTION_MONTHLY_DAYS` | 365 days (≈ 12 snapshots) |
+
+Monthly snapshots sit outside the daily tier: they are not removed by the daily
+age limit and do not count toward `BACKUP_RETENTION_MAX`.
+
+**Restore guarantees with the defaults** (daily backups at 03:00 UTC):
+
+- Any day in the last **35 days** can be restored to that day's backup
+  (≤ 24 h data loss).
+- Any point in the last **365 days** can be restored to the start of its month
+  (the 1st-of-month snapshot), matching the archive window.
+- Anything older than 365 days is covered only by `archiveService` exports, not
+  by backups.
+
+**Overrides:** set any of the three variables to change a tier, or to `0` to
+disable it. If you raise `TRANSACTION_RETENTION_DAYS`, raise
+`BACKUP_RETENTION_MONTHLY_DAYS` to match. If you shorten
+`BACKUP_INTERVAL_HOURS`, raise `BACKUP_RETENTION_MAX` too (35 days at 12 h needs
+70), otherwise the count cap will cut the daily window short.
+
+Also make sure your S3 bucket has no lifecycle rule that expires objects under
+`BACKUP_S3_PREFIX` before 365 days, or the monthly tier is lost offsite.
+
+## Credentials handling
+
+`pg_dump` never gets the connection URL on its command line, because a
+process's argv is visible to every user on the host (`ps`, `/proc/<pid>/cmdline`).
+`backup.js` parses `DATABASE_URL` and passes `PGHOST`, `PGPORT`, `PGUSER`,
+`PGPASSWORD`, `PGDATABASE` (and `PGSSLMODE` etc. from query parameters) through
+the child process environment only, and drops `DATABASE_URL` from that
+environment. Neither the password nor the URL is ever logged. The intermediate
+plain-SQL dump is created with mode `0600` and deleted once it is gzipped.
 
 ## Restore process
 

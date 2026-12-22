@@ -29,7 +29,8 @@ async function removeFileQuietly(filePath, task) {
 }
 
 const BACKUP_DIR = process.env.BACKUP_DIR || './backups';
-const RETENTION_DAYS = parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 30;
+// Same env var and default as the daily tier in backend/backup.js (docs/backups.md).
+const RETENTION_DAYS = parseInt(process.env.BACKUP_RETENTION_DAYS, 10) || 35;
 const BACKUP_ENCRYPTION_KEY = process.env.BACKUP_ENCRYPTION_KEY || null;
 
 /**

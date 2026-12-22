@@ -142,11 +142,25 @@ const options = {
         get: {
           tags: ['Health'],
           summary: 'Liveness probe',
-          description: 'Returns the shared health response schema with process liveness. Always returns HTTP 200 while the process can serve requests.',
+          description: 'Cheap process-liveness check used by the Kubernetes livenessProbe. Runs no dependency checks and always returns HTTP 200 while the process can serve requests; use /readyz for dependency readiness.',
           responses: {
             '200': {
               description: 'The process is alive',
-              content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    required: ['status', 'liveness', 'timestamp', 'service'],
+                    properties: {
+                      status: { type: 'string', example: 'ok' },
+                      liveness: { type: 'object', properties: { status: { type: 'string', example: 'alive' } } },
+                      uptimeSeconds: { type: 'integer' },
+                      timestamp: { type: 'string', format: 'date-time' },
+                      service: { type: 'object' },
+                    },
+                  },
+                },
+              },
             },
           },
         },
@@ -156,6 +170,23 @@ const options = {
           tags: ['Health'],
           summary: 'Readiness health check',
           description: 'Returns the same liveness, dependency readiness, and build information contract as /health.',
+          responses: {
+            '200': {
+              description: 'All configured dependencies are healthy',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+            },
+            '503': {
+              description: 'A required dependency is unavailable',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+            },
+          },
+        },
+      },
+      '/readyz': {
+        get: {
+          tags: ['Health'],
+          summary: 'Readiness probe',
+          description: 'Dependency-aware readiness check used by the Kubernetes readinessProbe and startupProbe. Same contract as /ready; HTTP 503 means the pod should not receive traffic.',
           responses: {
             '200': {
               description: 'All configured dependencies are healthy',

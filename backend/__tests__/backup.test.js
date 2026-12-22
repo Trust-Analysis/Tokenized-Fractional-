@@ -48,11 +48,24 @@ afterEach(() => {
 describe('loadBackupConfig', () => {
   test('applies sane defaults', () => {
     const cfg = loadBackupConfig({});
-    expect(cfg.retentionDays).toBe(7);
-    expect(cfg.retentionMax).toBe(30);
+    // Tiered policy aligned with archiveService's 365-day transaction window.
+    expect(cfg.retentionDays).toBe(35);
+    expect(cfg.retentionMax).toBe(60);
+    expect(cfg.retentionMonthlyDays).toBe(365);
     expect(cfg.s3).toBeNull();
     expect(cfg.dataFiles.some((f) => f.endsWith('data.json'))).toBe(false);
     expect(cfg.dataFiles.some((f) => f.endsWith('webhooks.json'))).toBe(true);
+  });
+
+  test('retention limits can be overridden from the environment', () => {
+    const cfg = loadBackupConfig({
+      BACKUP_RETENTION_DAYS: '14',
+      BACKUP_RETENTION_MAX: '0',
+      BACKUP_RETENTION_MONTHLY_DAYS: '730',
+    });
+    expect(cfg.retentionDays).toBe(14);
+    expect(cfg.retentionMax).toBe(0);
+    expect(cfg.retentionMonthlyDays).toBe(730);
   });
 
   test('parses S3 config when bucket is set', () => {
@@ -124,6 +137,44 @@ describe('selectExpired', () => {
     const backups = [entry('backup-2020-01-01T00-00-00-000Z')];
     const expired = selectExpired(backups, { retentionDays: 0, retentionMax: 0 }, new Date());
     expect(expired).toHaveLength(0);
+  });
+
+  test('keeps the first backup of each month for the monthly window', () => {
+    const backups = [
+      entry('backup-2025-06-01T03-00-00-000Z'), // > 365 days old → expired
+      entry('backup-2025-08-01T03-00-00-000Z'), // monthly anchor for 2025-08
+      entry('backup-2025-08-02T03-00-00-000Z'), // same month, past daily window
+      entry('backup-2026-03-01T03-00-00-000Z'), // monthly anchor for 2026-03
+      entry('backup-2026-06-10T03-00-00-000Z'), // inside daily window (and 2026-06 anchor)
+      entry('backup-2026-06-29T03-00-00-000Z'), // inside daily window
+    ];
+    const now = new Date('2026-06-30T03:00:00.000Z');
+    const expired = selectExpired(
+      backups,
+      { retentionDays: 35, retentionMax: 0, retentionMonthlyDays: 365 },
+      now
+    );
+    expect(expired.map((b) => b.name)).toEqual([
+      'backup-2025-06-01T03-00-00-000Z',
+      'backup-2025-08-02T03-00-00-000Z',
+    ]);
+  });
+
+  test('monthly snapshots do not count against retentionMax', () => {
+    const backups = [
+      entry('backup-2026-04-01T03-00-00-000Z'), // monthly anchor
+      entry('backup-2026-05-01T03-00-00-000Z'), // monthly anchor
+      entry('backup-2026-05-28T03-00-00-000Z'),
+      entry('backup-2026-05-29T03-00-00-000Z'),
+      entry('backup-2026-05-30T03-00-00-000Z'),
+    ];
+    const now = new Date('2026-05-30T04:00:00.000Z');
+    const expired = selectExpired(
+      backups,
+      { retentionDays: 0, retentionMax: 2, retentionMonthlyDays: 365 },
+      now
+    );
+    expect(expired.map((b) => b.name)).toEqual(['backup-2026-05-28T03-00-00-000Z']);
   });
 });
 

@@ -60,6 +60,26 @@ function isPostgres(url) {
 }
 
 /**
+ * Default retention policy — tiered so restores are possible across the same
+ * 365-day window that archiveService keeps transactions for
+ * (TRANSACTION_RETENTION_DAYS, default 365):
+ *
+ *   - Daily tier:   every backup is kept for 35 days (BACKUP_RETENTION_DAYS),
+ *                   capped at 60 backups (BACKUP_RETENTION_MAX) so a short
+ *                   BACKUP_INTERVAL_HOURS cannot fill the disk.
+ *   - Monthly tier: the first backup of each UTC calendar month is kept for
+ *                   365 days (BACKUP_RETENTION_MONTHLY_DAYS), outside the
+ *                   daily age limit and count cap.
+ *
+ * Setting any of the three to 0 disables that rule. See docs/backups.md.
+ */
+export const DEFAULT_RETENTION = Object.freeze({
+  retentionDays: 35,
+  retentionMax: 60,
+  retentionMonthlyDays: 365,
+});
+
+/**
  * Build the backup configuration from environment variables, applying the same
  * defaults the rest of the backend uses for data-file and database locations.
  *
@@ -79,8 +99,9 @@ export function loadBackupConfig(env = process.env) {
     backupDir: env.BACKUP_DIR ? resolve(env.BACKUP_DIR) : join(backendDir, 'backups'),
     dataFiles,
     databaseUrl: env.DATABASE_URL || './dev.db',
-    retentionDays: toInt(env.BACKUP_RETENTION_DAYS, 7),
-    retentionMax: toInt(env.BACKUP_RETENTION_MAX, 30),
+    retentionDays: toInt(env.BACKUP_RETENTION_DAYS, DEFAULT_RETENTION.retentionDays),
+    retentionMax: toInt(env.BACKUP_RETENTION_MAX, DEFAULT_RETENTION.retentionMax),
+    retentionMonthlyDays: toInt(env.BACKUP_RETENTION_MONTHLY_DAYS, DEFAULT_RETENTION.retentionMonthlyDays),
     s3: env.BACKUP_S3_BUCKET
       ? {
           bucket: env.BACKUP_S3_BUCKET,
@@ -121,10 +142,74 @@ function gzipFileInto(src, dest) {
 }
 
 // ── Database snapshots ────────────────────────────────────────────────────────
+// libpq query parameters that have an equivalent PG* environment variable.
+const PG_QUERY_ENV = {
+  host: 'PGHOST',
+  port: 'PGPORT',
+  sslmode: 'PGSSLMODE',
+  sslcert: 'PGSSLCERT',
+  sslkey: 'PGSSLKEY',
+  sslrootcert: 'PGSSLROOTCERT',
+  connect_timeout: 'PGCONNECT_TIMEOUT',
+  application_name: 'PGAPPNAME',
+  options: 'PGOPTIONS',
+};
+
+/**
+ * Build the pg_dump argv + environment for a PostgreSQL connection URL.
+ *
+ * Connection details — above all the password — are passed through PG*
+ * environment variables, never argv: a process's argv is world-readable via
+ * `ps` and /proc/<pid>/cmdline, whereas its environment is visible only to the
+ * same user. DATABASE_URL is also dropped from the child's environment so the
+ * credentialed URL is not handed on to pg_dump at all.
+ *
+ * @param {string} url postgres:// or postgresql:// connection URL
+ * @param {NodeJS.ProcessEnv} [baseEnv]
+ * @returns {{ args: string[], env: NodeJS.ProcessEnv }}
+ */
+export function pgDumpInvocation(url, baseEnv = process.env) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    // Never echo the URL: it carries the password.
+    throw new Error('DATABASE_URL is not a valid PostgreSQL connection URL');
+  }
+
+  const env = { ...baseEnv };
+  delete env.DATABASE_URL;
+
+  // Strip IPv6 brackets: libpq expects a bare address in PGHOST.
+  const host = parsed.hostname.replace(/^\[(.*)\]$/, '$1');
+  if (host) env.PGHOST = decodeURIComponent(host);
+  if (parsed.port) env.PGPORT = parsed.port;
+  if (parsed.username) env.PGUSER = decodeURIComponent(parsed.username);
+  if (parsed.password) env.PGPASSWORD = decodeURIComponent(parsed.password);
+  const database = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
+  if (database) env.PGDATABASE = database;
+
+  for (const [param, value] of parsed.searchParams) {
+    if (PG_QUERY_ENV[param]) env[PG_QUERY_ENV[param]] = value;
+  }
+
+  // No dbname / connection string on argv — pg_dump reads PGDATABASE et al.
+  return { args: ['--no-owner', '--no-privileges'], env };
+}
+
 function pgDump(url, dest, log) {
+  const { args, env } = pgDumpInvocation(url);
   return new Promise((resolvePromise, reject) => {
-    const out = createWriteStream(dest);
-    const proc = spawn('pg_dump', ['--no-owner', '--no-privileges', url], {
+    // The plain-SQL dump holds every row, so keep it owner-only until it is
+    // gzipped and removed.
+    const out = createWriteStream(dest, { mode: 0o600 });
+    const flushed = new Promise((resolveFlush, rejectFlush) => {
+      out.on('finish', resolveFlush);
+      out.on('error', rejectFlush);
+    });
+    flushed.catch(() => {}); // surfaced via the 'close' handler; avoid unhandled rejection
+    const proc = spawn('pg_dump', args, {
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -137,8 +222,11 @@ function pgDump(url, dest, log) {
     );
     proc.on('close', (code) => {
       if (code === 0) {
-        log.info('pg_dump completed');
-        resolvePromise();
+        // Wait for the dump to reach disk before it is read back and gzipped.
+        flushed.then(() => {
+          log.info('pg_dump completed');
+          resolvePromise();
+        }, reject);
       } else {
         reject(new Error(`pg_dump exited with code ${code}: ${stderr.trim()}`));
       }
@@ -278,24 +366,49 @@ export function listBackups(config) {
  * Decide which backups violate the retention policy. Pure function — no I/O —
  * so the rotation rules can be unit-tested directly.
  *
- * A backup is expired if it is older than `retentionDays`, OR if keeping it
- * would exceed `retentionMax` (the oldest surviving ones are dropped first).
- * Setting either limit to 0 disables that rule.
+ * Two tiers (see DEFAULT_RETENTION):
+ *   - Monthly: the earliest backup of each UTC calendar month that is no older
+ *     than `retentionMonthlyDays` is kept, regardless of the daily rules.
+ *   - Daily: every other backup is expired if it is older than
+ *     `retentionDays`, OR if keeping it would exceed `retentionMax` (the
+ *     oldest surviving ones are dropped first).
+ * Setting any limit to 0 (or omitting `retentionMonthlyDays`) disables that
+ * rule.
  *
  * @param {Array<{name:string, dir?:string, createdAt:Date}>} backups
- * @param {{retentionDays:number, retentionMax:number}} policy
+ * @param {{retentionDays:number, retentionMax:number, retentionMonthlyDays?:number}} policy
  * @param {Date} [now]
  */
-export function selectExpired(backups, { retentionDays, retentionMax }, now = new Date()) {
+export function selectExpired(
+  backups,
+  { retentionDays, retentionMax, retentionMonthlyDays = 0 },
+  now = new Date()
+) {
   const sorted = [...backups].sort((a, b) => a.createdAt - b.createdAt);
+  const monthly = new Set();
   const expired = new Set();
+
+  if (retentionMonthlyDays > 0) {
+    const cutoff = now.getTime() - retentionMonthlyDays * 86400000;
+    const months = new Set();
+    for (const b of sorted) {
+      if (b.createdAt.getTime() < cutoff) continue;
+      const month = b.createdAt.toISOString().slice(0, 7); // YYYY-MM (UTC)
+      if (!months.has(month)) {
+        months.add(month);
+        monthly.add(b.name);
+      }
+    }
+  }
+
+  const daily = sorted.filter((b) => !monthly.has(b.name));
 
   if (retentionDays > 0) {
     const cutoff = now.getTime() - retentionDays * 86400000;
-    for (const b of sorted) if (b.createdAt.getTime() < cutoff) expired.add(b.name);
+    for (const b of daily) if (b.createdAt.getTime() < cutoff) expired.add(b.name);
   }
 
-  const survivors = sorted.filter((b) => !expired.has(b.name));
+  const survivors = daily.filter((b) => !expired.has(b.name));
   if (retentionMax > 0 && survivors.length > retentionMax) {
     for (const b of survivors.slice(0, survivors.length - retentionMax)) expired.add(b.name);
   }

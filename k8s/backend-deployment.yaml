@@ -55,19 +55,34 @@ spec:
             limits:
               cpu: "500m"
               memory: "512Mi"
+          # Probe split (#1313):
+          #   startupProbe   → /readyz: gates liveness/readiness until the app
+          #                    and its dependencies are up; allows up to
+          #                    30 × 5s = 150s for slow starts (migrations, cold
+          #                    caches) before the container is restarted.
+          #   livenessProbe  → /livez: process-only, never fails on a storage or
+          #                    Redis blip, so dependency outages do not cause
+          #                    restart loops.
+          #   readinessProbe → /readyz: dependency-aware; a 503 pulls the pod out
+          #                    of the Service until dependencies recover.
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 3001
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
           livenessProbe:
             httpGet:
               path: /livez
               port: 3001
-            initialDelaySeconds: 15
             periodSeconds: 20
             timeoutSeconds: 5
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /ready
+              path: /readyz
               port: 3001
-            initialDelaySeconds: 5
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
