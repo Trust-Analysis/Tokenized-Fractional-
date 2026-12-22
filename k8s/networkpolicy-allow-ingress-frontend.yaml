@@ -22,4 +22,6 @@ spec:
               app.kubernetes.io/name: ingress-nginx
       ports:
         - protocol: TCP
-          port: 80
+          # Container port (nginx runs unprivileged on 8080); the Service still
+          # exposes port 80.
+          port: 8080

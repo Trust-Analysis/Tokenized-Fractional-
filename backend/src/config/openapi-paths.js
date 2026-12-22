@@ -20,13 +20,35 @@ const livenessCheck = {
   get: {
     tags: ['Health'],
     summary: 'Liveness probe',
-    description: 'Returns the shared health response schema with process liveness. Always returns HTTP 200 while the process can serve requests.',
+    description: 'Cheap process-liveness check used by the Kubernetes livenessProbe. Runs no dependency checks and always returns HTTP 200 while the process can serve requests; use /readyz for dependency readiness.',
     responses: {
       200: {
         description: 'The process is alive',
-        content: { 'application/json': { schema: { $ref: '#/components/schemas/HealthResponse' } } },
+        content: {
+          'application/json': {
+            schema: {
+              type: 'object',
+              required: ['status', 'liveness', 'timestamp', 'service'],
+              properties: {
+                status: { type: 'string', example: 'ok' },
+                liveness: { type: 'object', properties: { status: { type: 'string', example: 'alive' } } },
+                uptimeSeconds: { type: 'integer' },
+                timestamp: { type: 'string', format: 'date-time' },
+                service: { type: 'object' },
+              },
+            },
+          },
+        },
       },
     },
+  },
+};
+
+const readinessCheck = {
+  get: {
+    ...healthCheck.get,
+    summary: 'Readiness probe',
+    description: 'Dependency-aware readiness check used by the Kubernetes readinessProbe and startupProbe. Checks storage, Redis (when configured) and the database; HTTP 503 means the pod should not receive traffic.',
   },
 };
 
@@ -34,6 +56,7 @@ const paths = {
   '/health': healthCheck,
   '/livez': livenessCheck,
   '/ready': healthCheck,
+  '/readyz': readinessCheck,
 
   '/api/admin/verify': {
     get: {

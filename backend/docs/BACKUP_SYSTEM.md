@@ -62,9 +62,10 @@ BACKUP_DIR=./backups
 # Optional JSON files to back up in addition to the database
 BACKUP_DATA_FILES=webhooks.json
 
-# Retention policy
-BACKUP_RETENTION_DAYS=7      # Delete after 7 days
-BACKUP_RETENTION_MAX=30      # Keep max 30 backups
+# Retention policy (tiered; aligned with archiveService's 365-day window)
+BACKUP_RETENTION_DAYS=35             # Daily tier: delete after 35 days
+BACKUP_RETENTION_MAX=60              # Daily tier: keep max 60 backups
+BACKUP_RETENTION_MONTHLY_DAYS=365    # Monthly tier: keep 1st-of-month backups for 365 days
 
 # S3 Configuration
 BACKUP_S3_BUCKET=my-backups
@@ -450,9 +451,12 @@ curl http://localhost:3001/api/v1/rwa \
 
 ### Retention Policy
 
-- **Development**: 7 days, max 30 backups
-- **Staging**: 14 days, max 60 backups
-- **Production**: 30 days, max 90 backups
+- **Production / staging**: use the defaults — daily backups for 35 days
+  (max 60) plus monthly snapshots for 365 days, covering the same window as
+  `archiveService` (`TRANSACTION_RETENTION_DAYS`). See
+  [docs/backups.md](../../docs/backups.md#retention--rotation).
+- **Development**: shorter windows are fine, e.g. `BACKUP_RETENTION_DAYS=7`,
+  `BACKUP_RETENTION_MONTHLY_DAYS=0`.
 
 ### Multi-Cloud Strategy
 
@@ -480,8 +484,9 @@ Monitor backup health regularly:
 
 Automatic rotation removes old backups per policy:
 
-- Backups older than `BACKUP_RETENTION_DAYS` are deleted
-- If count exceeds `BACKUP_RETENTION_MAX`, oldest are removed
+- The earliest backup of each UTC month newer than `BACKUP_RETENTION_MONTHLY_DAYS` is kept (monthly tier)
+- Other backups older than `BACKUP_RETENTION_DAYS` are deleted
+- If the remaining daily backups exceed `BACKUP_RETENTION_MAX`, oldest are removed
 - Applied to both local and cloud storage
 
 ### Point-in-Time Recovery

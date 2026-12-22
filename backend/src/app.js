@@ -313,7 +313,7 @@ app.use(requestLogger);
 app.use(
   pinoHttp({
     logger,
-    autoLogging: { ignore: (req) => req.url === '/health' || req.url === '/ready' },
+    autoLogging: { ignore: (req) => ['/health', '/ready', '/livez', '/readyz'].includes(req.url) },
     genReqId: (req) => req.requestId,
     customProps: (req) => ({ requestId: req.requestId }),
   }),
@@ -443,17 +443,32 @@ async function getHealthResponse(requireDatabase = false) {
   };
 }
 
-function healthHandler(requireDatabase = false, livenessOnly = false) {
+function healthHandler(requireDatabase = false) {
   return (_req, res) => getHealthResponse(requireDatabase).then((health) => {
-    const statusCode = livenessOnly || health.readiness.status === 'ready' ? 200 : 503;
+    const statusCode = health.readiness.status === 'ready' ? 200 : 503;
     res.status(statusCode).json(health);
   });
 }
 
-// All health probes share one response contract; only their status gates differ.
+// Liveness must stay cheap and dependency-free: if it failed on a storage or
+// Redis blip, Kubernetes would restart healthy pods instead of just pulling
+// them from the Service (that is /readyz's job).
+function livenessHandler(_req, res) {
+  res.status(200).json({
+    status: 'ok',
+    liveness: { status: 'alive' },
+    uptimeSeconds: Math.round(process.uptime()),
+    timestamp: new Date().toISOString(),
+    service: { name: SERVICE_NAME, deploymentColor: DEPLOYMENT_COLOR, buildId: BUILD_ID },
+  });
+}
+
+// /health and /ready share one dependency-aware response contract and are kept
+// for existing callers; Kubernetes probes use /livez and /readyz (#1313).
 app.get('/health', healthHandler());
-app.get('/livez', healthHandler(false, true));
+app.get('/livez', livenessHandler);
 app.get('/ready', healthHandler(true));
+app.get('/readyz', healthHandler(true));
 
 // Mount versioned router and backward-compatible alias
 app.use('/api/v1', v1);
