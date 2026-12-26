@@ -1,0 +1,30 @@
+{
+  "$comment": "Wasm size budgets enforced by scripts/check-wasm-size.mjs in the Contracts workflow (issues #1254, #1255). hardLimitBytes is the Soroban network's contract_max_size_bytes setting (128 KiB at the time of writing); update it if the network config changes. maxBytes caps each contract; maxGrowthBytes / maxGrowthPercent cap growth in one PR against the base branch build. Per-contract maxBytes start at the network cap because no baseline has been measured yet: tighten each to its observed size plus headroom once the first CI size report is available. Raise a budget deliberately, in the same PR as the code that needs it.",
+  "hardLimitBytes": 131072,
+  "defaults": {
+    "maxGrowthBytes": 4096,
+    "maxGrowthPercent": 5
+  },
+  "contracts": {
+    "rwa_marketplace": {
+      "crate": "rwa-marketplace",
+      "maxBytes": 131072,
+      "sourceDir": "src"
+    },
+    "share_certificate_nft": {
+      "crate": "share-certificate-nft",
+      "maxBytes": 131072,
+      "sourceDir": "nft/src"
+    },
+    "multi_asset_manager": {
+      "crate": "multi-asset-manager",
+      "maxBytes": 131072,
+      "sourceDir": "multi_asset/src"
+    },
+    "tokenized_fractional_vault": {
+      "crate": "tokenized-fractional-vault",
+      "maxBytes": 131072,
+      "sourceDir": "vault/src"
+    }
+  }
+}

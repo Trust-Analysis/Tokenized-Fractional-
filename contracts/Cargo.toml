@@ -1,0 +1,37 @@
+[workspace]
+members = [".", "nft", "multi_asset", "vault"]
+resolver = "2"
+
+[package]
+name = "rwa-marketplace"
+version = "0.2.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+soroban-sdk = "26.1.0"
+
+# Shared release profile for every contract in the workspace (issue #1253).
+# Cargo applies only the workspace root's profile to members; each member
+# manifest repeats it so a standalone build of that crate has the same
+# semantics. Keep all four copies identical.
+#   overflow-checks = true  arithmetic overflow traps (the call reverts) in the
+#                           deployed Wasm instead of wrapping silently, which
+#                           matches what debug-mode tests observe.
+#   panic = "abort"         no unwinding machinery in the Wasm.
+#   codegen-units = 1       maximal optimisation, reproducible size.
+[profile.release]
+opt-level = "z"
+overflow-checks = true
+debug = false
+panic = "abort"
+codegen-units = 1
+lto = true
+
+[dev-dependencies]
+soroban-sdk = { version = "26.1.0", features = ["testutils"] }
+proptest = "1.4"
+share-certificate-nft = { path = "nft" }
+stellar-tokens = { version = "0.7.1" }
