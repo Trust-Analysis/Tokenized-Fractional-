@@ -1,0 +1,34 @@
+name: Blue-green deploy script
+
+# Exercises scripts/blue-green-deploy.sh end to end against stub kubectl/curl
+# (issues #1251, #1252): readiness gate, smoke checks, the traffic switch,
+# post-switch verification, auto-revert, rollback and the state-file contract.
+on:
+  pull_request:
+    paths:
+      - scripts/blue-green-deploy.sh
+      - scripts/lib/ws-smoke.mjs
+      - scripts/tests/blue-green-deploy.test.sh
+      - .github/workflows/blue-green-deploy.yml
+  push:
+    branches: [main]
+    paths:
+      - scripts/blue-green-deploy.sh
+      - scripts/lib/ws-smoke.mjs
+      - scripts/tests/blue-green-deploy.test.sh
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Syntax check
+        run: bash -n scripts/blue-green-deploy.sh && bash -n scripts/tests/blue-green-deploy.test.sh
+      - name: ShellCheck
+        # Inline `node -e` programs are single-quoted on purpose (SC2016 is info-level).
+        run: shellcheck --severity=warning scripts/blue-green-deploy.sh
+      - name: End-to-end switch tests
+        run: bash scripts/tests/blue-green-deploy.test.sh
